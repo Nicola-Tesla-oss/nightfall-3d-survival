@@ -1,7 +1,7 @@
 {
   "name": "nightfall-3d-survival",
-  "version": "1.0.0",
-  "description": "Multi-iPad 3D Survival Game in the Browser (inspired by The Forest) with Smartphone Twin-Stick Controllers, WebGL Splitscreen & Procedural glTF Models",
+  "version": "2.0.0",
+  "description": "NIGHTFALL — PC First-Person 3D Multiplayer Survival Game in the Browser (inspired by The Forest) with Pointer Lock, Dense Forest & Lake Map, Dynamic Weather, Tactical Monsters, Bow/Melee/Parry Combat & 3D Ghost Base Building",
   "type": "module",
   "main": "server/index.js",
   "scripts": {
@@ -16,9 +16,9 @@
   "keywords": [
     "threejs",
     "survival",
+    "fps",
+    "pointer-lock",
     "multiplayer",
-    "ipad",
-    "splitscreen",
     "socketio",
     "gltf",
     "webgl"
@@ -26,7 +26,6 @@
   "license": "MIT",
   "dependencies": {
     "express": "^4.21.2",
-    "qrcode": "^1.5.4",
     "socket.io": "^4.8.1",
     "three": "^0.172.0"
   },

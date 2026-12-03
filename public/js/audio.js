@@ -1,17 +1,17 @@
 /**
- * Pure Web Audio API Procedural Survival Soundscape & Foley Engine
- * Zero external audio files — synthesized in real time for:
- * - Day/Night forest wind
- * - Daytime birds & nighttime crickets
- * - Campfire crackling (proximity-scaled)
- * - Wood chopping, falling trees, stone mining, foraging, looting, building
- * - Combat swings/impacts, torch ignition, enemy howls, dusk & dawn signals
+ * Pure Web Audio API Procedural Survival Soundscape & Combat Synthesizer (v2.0)
+ * Zero external audio files — synthesizes:
+ * - Day/Night wind, Rain patter, Thunder booms, Birds, Crickets, Campfire crackle
+ * - Wood chop, Tree fall, Stone mine, Forage, Crate loot, Build, Gate creak, Trap snap
+ * - Axe/Spear swings, Bow draw/release, Block clank, Timed Parry ring, Critical crunch
+ * - Enemy howls, Brute heavy roar, Blood Moon war horn, Dusk & Dawn cues
  */
 export class SurvivalAudioEngine {
   constructor() {
     this.ctx = null;
     this.masterGain = null;
     this.muted = false;
+    this.volume = 0.72;
     this.initialized = false;
 
     this.whiteBuffer = null;
@@ -19,6 +19,7 @@ export class SurvivalAudioEngine {
 
     this.windGain = null;
     this.windFilter = null;
+    this.rainGain = null;
     this.fireRumbleGain = null;
 
     this._birdTimer = 2.0;
@@ -33,14 +34,12 @@ export class SurvivalAudioEngine {
       this.ctx = new AudioCtx();
 
       const comp = this.ctx.createDynamicsCompressor();
-      comp.threshold.value = -16;
+      comp.threshold.value = -15;
       comp.knee.value = 18;
       comp.ratio.value = 6;
-      comp.attack.value = 0.01;
-      comp.release.value = 0.18;
 
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.muted ? 0 : 0.72;
+      this.masterGain.gain.value = this.muted ? 0 : this.volume;
       this.masterGain.connect(comp);
       comp.connect(this.ctx.destination);
 
@@ -55,10 +54,17 @@ export class SurvivalAudioEngine {
     return true;
   }
 
+  setVolume(val) {
+    this.volume = Math.max(0, Math.min(1, Number(val) || 0));
+    if (this.masterGain && this.ctx && !this.muted) {
+      this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.06);
+    }
+  }
+
   setMuted(muted) {
     this.muted = Boolean(muted);
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.72, this.ctx.currentTime, 0.08);
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.08);
     }
   }
 
@@ -71,15 +77,11 @@ export class SurvivalAudioEngine {
   _createNoiseBuffers() {
     const sr = this.ctx.sampleRate;
     const len = sr * 3;
-
     const white = this.ctx.createBuffer(1, len, sr);
     const wd = white.getChannelData(0);
-    for (let i = 0; i < len; i++) {
-      wd[i] = Math.random() * 2 - 1;
-    }
+    for (let i = 0; i < len; i++) wd[i] = Math.random() * 2 - 1;
     this.whiteBuffer = white;
 
-    // Voss-McCartney style pink-brown noise for warm organic wind & fire
     const pink = this.ctx.createBuffer(1, len, sr);
     const pd = pink.getChannelData(0);
     let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
@@ -98,16 +100,14 @@ export class SurvivalAudioEngine {
   }
 
   _setupContinuousAmbience() {
-    // 1. Forest wind loop with slow breathing LFO
+    // Forest wind loop
     const windSrc = this.ctx.createBufferSource();
     windSrc.buffer = this.pinkBuffer;
     windSrc.loop = true;
-
     this.windFilter = this.ctx.createBiquadFilter();
     this.windFilter.type = 'bandpass';
     this.windFilter.frequency.value = 340;
     this.windFilter.Q.value = 1.6;
-
     const windLfo = this.ctx.createOscillator();
     windLfo.frequency.value = 0.11;
     const windLfoGain = this.ctx.createGain();
@@ -115,37 +115,44 @@ export class SurvivalAudioEngine {
     windLfo.connect(windLfoGain);
     windLfoGain.connect(this.windFilter.frequency);
     windLfo.start();
-
     this.windGain = this.ctx.createGain();
     this.windGain.gain.value = 0.08;
-
     windSrc.connect(this.windFilter);
     this.windFilter.connect(this.windGain);
     this.windGain.connect(this.masterGain);
     windSrc.start();
 
-    // 2. Campfire warm low rumble
+    // Dynamic Rain ambience loop
+    const rainSrc = this.ctx.createBufferSource();
+    rainSrc.buffer = this.whiteBuffer;
+    rainSrc.loop = true;
+    const rainFilter = this.ctx.createBiquadFilter();
+    rainFilter.type = 'bandpass';
+    rainFilter.frequency.value = 1650;
+    rainFilter.Q.value = 0.65;
+    this.rainGain = this.ctx.createGain();
+    this.rainGain.gain.value = 0;
+    rainSrc.connect(rainFilter);
+    rainFilter.connect(this.rainGain);
+    this.rainGain.connect(this.masterGain);
+    rainSrc.start();
+
+    // Campfire warm rumble loop
     const fireSrc = this.ctx.createBufferSource();
     fireSrc.buffer = this.pinkBuffer;
     fireSrc.loop = true;
-
     const fireFilter = this.ctx.createBiquadFilter();
     fireFilter.type = 'lowpass';
     fireFilter.frequency.value = 210;
-
     this.fireRumbleGain = this.ctx.createGain();
-    this.fireRumbleGain.gain.value = 0.0;
-
+    this.fireRumbleGain.gain.value = 0;
     fireSrc.connect(fireFilter);
     fireFilter.connect(this.fireRumbleGain);
     this.fireRumbleGain.connect(this.masterGain);
     fireSrc.start();
   }
 
-  /**
-   * Called each frame to smoothly modulate wind, fire crackles, daytime birds, and night crickets.
-   */
-  updateAmbience(phase, nearestCampfireDist, dt) {
+  updateAmbience(phase, weather, nearestCampfireDist, sheltered, dt) {
     if (!this.initialized || this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
 
@@ -153,40 +160,41 @@ export class SurvivalAudioEngine {
     const isDusk = phase === 'dusk';
     const isDay = phase === 'day';
     const isDawn = phase === 'dawn';
+    const isStorm = weather === 'storm';
+    const isRain = weather === 'rain' || isStorm;
 
-    // Modulate wind timbre & volume between calm daylight breeze and eerie night gale
-    const targetWindVol = isNight ? 0.16 : isDusk ? 0.12 : 0.075;
-    const targetWindFreq = isNight ? 240 : isDusk ? 290 : 390;
+    const targetWindVol = (isStorm ? 0.24 : isNight ? 0.16 : isDusk ? 0.12 : 0.075) * (sheltered ? 0.55 : 1);
+    const targetWindFreq = isStorm ? 210 : isNight ? 240 : isDusk ? 290 : 390;
     this.windGain.gain.setTargetAtTime(targetWindVol, now, 0.5);
     this.windFilter.frequency.setTargetAtTime(targetWindFreq, now, 0.7);
 
-    // Campfire proximity warmth & crackles
-    const fireProximity = Math.max(0, 1 - nearestCampfireDist / 26);
-    this.fireRumbleGain.gain.setTargetAtTime(fireProximity * 0.24, now, 0.2);
+    const targetRainVol = isRain ? (isStorm ? 0.14 : 0.085) * (sheltered ? 0.45 : 1) : 0;
+    this.rainGain.gain.setTargetAtTime(targetRainVol, now, 0.6);
 
-    if (fireProximity > 0.08) {
+    const fireProx = Math.max(0, 1 - nearestCampfireDist / 26);
+    this.fireRumbleGain.gain.setTargetAtTime(fireProx * 0.25, now, 0.2);
+
+    if (fireProx > 0.08) {
       this._crackleTimer -= dt;
       if (this._crackleTimer <= 0) {
-        this._crackleTimer = 0.07 + Math.random() * 0.26;
-        this._playFireCrackle(fireProximity);
+        this._crackleTimer = 0.07 + Math.random() * 0.24;
+        this._playFireCrackle(fireProx);
       }
     }
 
-    // Daytime & dawn birds
-    if (isDay || isDawn) {
+    if ((isDay || isDawn) && !isRain) {
       this._birdTimer -= dt;
       if (this._birdTimer <= 0) {
-        this._birdTimer = (isDawn ? 1.8 : 2.6) + Math.random() * 3.8;
+        this._birdTimer = (isDawn ? 1.8 : 2.6) + Math.random() * 3.6;
         this._playBirdChirp();
       }
     }
 
-    // Dusk & nighttime crickets
-    if (isNight || isDusk) {
+    if ((isNight || isDusk) && !isStorm) {
       this._cricketTimer -= dt;
       if (this._cricketTimer <= 0) {
         this._cricketTimer = (isNight ? 0.55 : 1.1) + Math.random() * 1.1;
-        this._playCricketChirp(isNight ? 0.065 : 0.035);
+        this._playCricketChirp(isNight ? 0.06 : 0.032);
       }
     }
   }
@@ -199,13 +207,11 @@ export class SurvivalAudioEngine {
     filter.type = 'bandpass';
     filter.frequency.value = 1800 + Math.random() * 3400;
     filter.Q.value = 2.5;
-
     const gain = this.ctx.createGain();
     const peak = (0.04 + Math.random() * 0.09) * proximity;
     gain.gain.setValueAtTime(0.0001, now);
     gain.gain.exponentialRampToValueAtTime(peak, now + 0.005);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.028 + Math.random() * 0.03);
-
     src.connect(filter);
     filter.connect(gain);
     gain.connect(this.masterGain);
@@ -223,12 +229,10 @@ export class SurvivalAudioEngine {
       osc.frequency.setValueAtTime(baseFreq * (0.9 + Math.random() * 0.25), start);
       osc.frequency.exponentialRampToValueAtTime(baseFreq * (1.25 + Math.random() * 0.35), start + 0.055);
       osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.85, start + 0.095);
-
       const gain = this.ctx.createGain();
       gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.exponentialRampToValueAtTime(0.038, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.036, start + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.1);
-
       osc.connect(gain);
       gain.connect(this.masterGain);
       osc.start(start);
@@ -245,12 +249,10 @@ export class SurvivalAudioEngine {
       const osc = this.ctx.createOscillator();
       osc.type = 'sine';
       osc.frequency.value = freq;
-
       const gain = this.ctx.createGain();
       gain.gain.setValueAtTime(0.0001, t);
       gain.gain.exponentialRampToValueAtTime(volume, t + 0.008);
       gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.036);
-
       osc.connect(gain);
       gain.connect(this.masterGain);
       osc.start(t);
@@ -259,13 +261,204 @@ export class SurvivalAudioEngine {
   }
 
   /* ==========================================================================
-   * GAMEPLAY FOLEY & CINEMATIC SIGNALS
+   * COMBAT, WEATHER, BUILDING & HORROR FOLEY
    * ========================================================================== */
+  playThunder() {
+    if (!this._ready()) return;
+    const now = this.ctx.currentTime;
+    // Sharp crack + deep rolling sub-rumble
+    this._noiseBurst(1100, 0.7, 0.42, 0.28);
+    const rumble = this.ctx.createBufferSource();
+    rumble.buffer = this.pinkBuffer;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(220, now + 0.08);
+    lp.frequency.exponentialRampToValueAtTime(55, now + 2.8);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.55, now + 0.12);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 2.9);
+    rumble.connect(lp);
+    lp.connect(g);
+    g.connect(this.masterGain);
+    rumble.start(now, 0, 3.0);
+  }
+
+  playBowRelease() {
+    if (!this._ready()) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(290, now);
+    osc.frequency.exponentialRampToValueAtTime(115, now + 0.14);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.26, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.17);
+    this._noiseBurst(1800, 1.4, 0.16, 0.09);
+  }
+
+  playBlock() {
+    if (!this._ready()) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(140, now + 0.12);
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.value = 650;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.28, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    osc.connect(f);
+    f.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.15);
+  }
+
+  playParry() {
+    if (!this._ready()) return;
+    const now = this.ctx.currentTime;
+    // Crisp resonant steel parry ring!
+    [1320, 1980, 2640].forEach((freq, i) => {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.94, now + 0.35);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(i === 0 ? 0.24 : 0.13, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.4);
+    });
+  }
+
+  playCombatHit(crit = false) {
+    if (!this._ready()) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(crit ? 220 : 145, now);
+    osc.frequency.exponentialRampToValueAtTime(40, now + (crit ? 0.18 : 0.13));
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(crit ? 0.42 : 0.3, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.21);
+    this._noiseBurst(crit ? 1500 : 900, 1.1, crit ? 0.34 : 0.24, 0.08);
+    if (crit) {
+      const ping = this.ctx.createOscillator();
+      ping.type = 'triangle';
+      ping.frequency.setValueAtTime(980, now);
+      ping.frequency.exponentialRampToValueAtTime(1480, now + 0.09);
+      const pg = this.ctx.createGain();
+      pg.gain.setValueAtTime(0.16, now);
+      pg.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      ping.connect(pg);
+      pg.connect(this.masterGain);
+      ping.start(now);
+      ping.stop(now + 0.13);
+    }
+  }
+
+  playBruteRoar() {
+    if (!this._ready()) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(125, now);
+    osc.frequency.exponentialRampToValueAtTime(64, now + 1.35);
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(480, now);
+    lp.frequency.exponentialRampToValueAtTime(160, now + 1.4);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.36, now + 0.18);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.45);
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 1.5);
+  }
+
+  playBloodMoonHorn() {
+    if (!this._ready()) return;
+    const now = this.ctx.currentTime;
+    // Deep dissonant tritone war horn for Blood Moon!
+    [55.0, 77.78, 110.0].forEach((freq, idx) => {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.linearRampToValueAtTime(freq * 0.94, now + 3.4);
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(180, now);
+      lp.frequency.linearRampToValueAtTime(640, now + 1.1);
+      lp.frequency.exponentialRampToValueAtTime(140, now + 3.5);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(idx === 0 ? 0.24 : 0.14, now + 0.7);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 3.6);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 3.7);
+    });
+  }
+
+  playTrapSnap() {
+    if (!this._ready()) return;
+    this._noiseBurst(1600, 1.4, 0.34, 0.08);
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(65, now + 0.1);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.32, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.13);
+  }
+
+  playGateCreak() {
+    if (!this._ready()) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(145, now);
+    osc.frequency.linearRampToValueAtTime(195, now + 0.25);
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 420;
+    bp.Q.value = 5;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.14, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    osc.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.3);
+  }
+
   playWoodChop() {
     if (!this._ready()) return;
     const now = this.ctx.currentTime;
-
-    // Hollow wooden trunk thud
     const osc = this.ctx.createOscillator();
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(165 + Math.random() * 25, now);
@@ -277,16 +470,12 @@ export class SurvivalAudioEngine {
     g.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.15);
-
-    // Sharp bark crack burst
     this._noiseBurst(1100, 1.8, 0.24, 0.065);
   }
 
   playTreeFall() {
     if (!this._ready()) return;
     const now = this.ctx.currentTime;
-
-    // 1. Timber creak & snap
     const creak = this.ctx.createOscillator();
     creak.type = 'sawtooth';
     creak.frequency.setValueAtTime(120, now);
@@ -305,7 +494,6 @@ export class SurvivalAudioEngine {
     creak.start(now);
     creak.stop(now + 0.65);
 
-    // 2. Whooshing pine branches
     const rush = this.ctx.createBufferSource();
     rush.buffer = this.pinkBuffer;
     const rf = this.ctx.createBiquadFilter();
@@ -321,7 +509,6 @@ export class SurvivalAudioEngine {
     rg.connect(this.masterGain);
     rush.start(now + 0.3, 0, 1.15);
 
-    // 3. Heavy ground impact thud
     const thud = this.ctx.createOscillator();
     thud.type = 'sine';
     thud.frequency.setValueAtTime(88, now + 1.05);
@@ -339,8 +526,6 @@ export class SurvivalAudioEngine {
   playStoneMine() {
     if (!this._ready()) return;
     const now = this.ctx.currentTime;
-
-    // Metallic pick-on-granite dual ring
     [1880 + Math.random() * 180, 2760 + Math.random() * 240].forEach((freq, idx) => {
       const osc = this.ctx.createOscillator();
       osc.type = 'triangle';
@@ -354,7 +539,6 @@ export class SurvivalAudioEngine {
       osc.start(now);
       osc.stop(now + 0.16);
     });
-
     this._noiseBurst(2600, 1.4, 0.18, 0.08);
   }
 
@@ -400,23 +584,6 @@ export class SurvivalAudioEngine {
     f.connect(g);
     g.connect(this.masterGain);
     src.start(now, Math.random(), 0.2);
-  }
-
-  playCombatHit() {
-    if (!this._ready()) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(140, now);
-    osc.frequency.exponentialRampToValueAtTime(42, now + 0.13);
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.32, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
-    osc.connect(g);
-    g.connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.16);
-    this._noiseBurst(900, 1.0, 0.26, 0.07);
   }
 
   playEnemyKilled() {
@@ -521,14 +688,12 @@ export class SurvivalAudioEngine {
   playEnemyHowl() {
     if (!this._ready()) return;
     const now = this.ctx.currentTime;
-
     const osc = this.ctx.createOscillator();
     osc.type = 'sawtooth';
     osc.frequency.setValueAtTime(270, now);
     osc.frequency.exponentialRampToValueAtTime(560, now + 0.55);
     osc.frequency.exponentialRampToValueAtTime(340, now + 1.35);
     osc.frequency.exponentialRampToValueAtTime(195, now + 2.1);
-
     const vib = this.ctx.createOscillator();
     vib.frequency.value = 5.8;
     const vibGain = this.ctx.createGain();
@@ -537,19 +702,16 @@ export class SurvivalAudioEngine {
     vibGain.connect(osc.frequency);
     vib.start(now);
     vib.stop(now + 2.2);
-
     const formant = this.ctx.createBiquadFilter();
     formant.type = 'bandpass';
     formant.frequency.setValueAtTime(750, now);
     formant.frequency.linearRampToValueAtTime(1120, now + 0.6);
     formant.frequency.linearRampToValueAtTime(520, now + 2.1);
     formant.Q.value = 4.2;
-
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0.001, now);
     g.gain.linearRampToValueAtTime(0.24, now + 0.35);
     g.gain.exponentialRampToValueAtTime(0.001, now + 2.15);
-
     osc.connect(formant);
     formant.connect(g);
     g.connect(this.masterGain);
@@ -560,24 +722,20 @@ export class SurvivalAudioEngine {
   playDuskSignal() {
     if (!this._ready()) return;
     const now = this.ctx.currentTime;
-    // Ominous cinematic forest brass horn drone
     [73.42, 110.0, 146.83].forEach((freq, idx) => {
       const osc = this.ctx.createOscillator();
       osc.type = 'sawtooth';
       osc.frequency.setValueAtTime(freq * (idx === 1 ? 1.003 : 1), now);
       osc.frequency.linearRampToValueAtTime(freq * 0.96, now + 2.8);
-
       const lp = this.ctx.createBiquadFilter();
       lp.type = 'lowpass';
       lp.frequency.setValueAtTime(200, now);
       lp.frequency.linearRampToValueAtTime(520, now + 0.9);
       lp.frequency.exponentialRampToValueAtTime(160, now + 3.0);
-
       const g = this.ctx.createGain();
       g.gain.setValueAtTime(0.001, now);
       g.gain.linearRampToValueAtTime(idx === 0 ? 0.18 : 0.1, now + 0.65);
       g.gain.exponentialRampToValueAtTime(0.001, now + 3.1);
-
       osc.connect(lp);
       lp.connect(g);
       g.connect(this.masterGain);
@@ -589,7 +747,6 @@ export class SurvivalAudioEngine {
   playDawnSignal() {
     if (!this._ready()) return;
     const now = this.ctx.currentTime;
-    // Warm sunlit dawn chord (D major 9th)
     [293.66, 369.99, 440.0, 554.37, 659.25].forEach((freq, idx) => {
       const osc = this.ctx.createOscillator();
       osc.type = 'triangle';

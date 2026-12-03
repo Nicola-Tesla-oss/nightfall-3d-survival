@@ -2,13 +2,15 @@
 <html lang="de">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="description" content="Nightfall — Kooperatives Multi-iPad 3D-Survival-Spiel im Browser mit Smartphone-Twin-Stick-Controllern, WebGL-Splitscreen und prozeduralen glTF-Modellen." />
-  <title>NIGHTFALL — Multi-iPad 3D Survival</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e1510'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23e59024'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/css/display.css" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="NIGHTFALL v2.0 — PC First-Person 3D Multiplayer Survival im Browser mit Pointer Lock, dichtem Wald & See, Wetter, taktischen Monstern, Bogen/Parry-Kampf und 3D-Ghost-Basisbau." />
+  <title>NIGHTFALL — PC 3D Survival</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230d140f'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23e59024'/%3E%3C/svg%3E" />
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0a100c; color: #f0ece2; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif; }
+    .hidden { display: none !important; }
+  </style>
+  <link rel="stylesheet" href="/css/game.css?v=2" />
   <script type="importmap">
     {
       "imports": {
@@ -19,154 +21,291 @@
   </script>
 </head>
 <body>
-  <div id="app" class="app-shell">
-    <!-- Full-viewport 3D WebGL Canvas -->
+  <div id="app" class="app-root">
+    <!-- Fullscreen WebGL 3D Canvas -->
     <canvas id="game-canvas" aria-label="Nightfall 3D-Welt"></canvas>
 
-    <!-- Dynamic Splitscreen HUD Layer (synchronized with WebGL Scissor viewports) -->
-    <div id="splitscreen-hud" class="splitscreen-hud" aria-live="polite"></div>
+    <!-- Atmospheric Screen FX Overlays -->
+    <div id="fx-hurt" class="fx-layer fx-hurt"></div>
+    <div id="fx-frost" class="fx-layer fx-frost"></div>
+    <div id="fx-parry" class="fx-layer fx-parry"></div>
+    <div id="fx-lightning" class="fx-layer fx-lightning"></div>
 
-    <!-- Top Slim Tactical Bar -->
-    <header id="top-bar" class="top-bar">
-      <div class="bar-group bar-left">
-        <div class="brand-badge">
-          <span class="brand-ember" aria-hidden="true"></span>
-          <h1 class="brand-title">NIGHTFALL</h1>
-        </div>
-        <div class="meta-pill" id="phase-pill" title="Tageszeit und Überlebenstag">
-          <span class="phase-dot" id="phase-dot"></span>
-          <span id="day-label">Tag 1</span>
-          <span class="meta-sep">•</span>
-          <span id="phase-label">Tag</span>
-        </div>
-        <button id="btn-display-info" class="meta-pill meta-pill-btn" title="Display-ID & Raum verwalten">
-          <span id="display-id-badge">IPAD-1</span>
-          <span class="meta-sep">/</span>
-          <span id="room-id-badge">forest</span>
-        </button>
-      </div>
-
-      <nav class="camera-switch" aria-label="Kameramodus umschalten">
-        <button id="btn-mode-overview" class="cam-btn active" data-mode="overview">
-          Vogelperspektive
-        </button>
-        <button id="btn-mode-split" class="cam-btn" data-mode="splitscreen">
-          Splitscreen <span id="split-count-badge" class="count-chip">0P</span>
-        </button>
-      </nav>
-
-      <div class="bar-group bar-right">
-        <button id="btn-solo-toggle" class="tool-btn" title="Solo-Tastatur-Testmodus (WASD)">
-          Solo (WASD)
-        </button>
-        <div class="bot-stepper" title="Demo-Bots für Splitscreen testen">
-          <button id="btn-bot-remove" class="step-btn" aria-label="Demo-Bot entfernen">−</button>
-          <span class="step-label">Bots <strong id="bot-count">0</strong></span>
-          <button id="btn-bot-add" class="step-btn" aria-label="Demo-Bot hinzufügen">+</button>
-        </div>
-        <button id="btn-phase-cycle" class="tool-btn" title="Tagesphase weiterschalten (Tag / Dämmerung / Nacht / Morgen)">
-          Phase ⏭
-        </button>
-        <button id="btn-audio-toggle" class="tool-btn" title="Web-Audio umschalten" aria-pressed="true">
-          Ton An
-        </button>
-        <button id="btn-qr-toggle" class="tool-btn tool-btn-accent" title="Smartphone-Controller QR-Code anzeigen">
-          QR-Code
-        </button>
-      </div>
-    </header>
-
-    <!-- Bird's-Eye Overview Touch Controls -->
-    <aside id="overview-controls" class="overview-controls" aria-label="Kamerasteuerung Vogelperspektive">
-      <button id="btn-cam-center" class="float-btn" title="Auf Gruppe zentrieren">Zentrieren</button>
-      <button id="btn-cam-follow" class="float-btn" aria-pressed="false" title="Automatisch der Gruppe folgen">Auto-Folgen</button>
-      <div class="zoom-stack">
-        <button id="btn-zoom-in" class="float-icon-btn" aria-label="Hineinzoomen">+</button>
-        <button id="btn-zoom-out" class="float-icon-btn" aria-label="Herauszoomen">−</button>
-      </div>
-    </aside>
-
-    <!-- Global World Status Strip (Overview Mode Bottom Left) -->
-    <aside id="squad-strip" class="squad-strip" aria-label="Überlebende in dieser Welt"></aside>
-
-    <!-- Cinematic Phase & Event Banner -->
-    <div id="event-banner" class="event-banner" role="status" aria-live="assertive"></div>
-
-    <!-- Solo Keyboard Hint Strip -->
-    <div id="solo-hints" class="solo-hints hidden">
-      <span><strong>WASD</strong> Bewegen</span>
-      <span><strong>Shift</strong> Sprint</span>
-      <span><strong>Q/E / Pfeile</strong> Umsehen</span>
-      <span><strong>Leertaste / F</strong> Aktion</span>
-      <span><strong>T</strong> Fackel</span>
-      <span><strong>R</strong> Essen</span>
-      <span><strong>1</strong> Feuer • <strong>2</strong> Palisade • <strong>3</strong> Hütte</span>
-    </div>
-
-    <!-- QR Pairing & Multi-iPad Drawer -->
-    <section id="qr-panel" class="qr-panel" aria-label="Smartphone-Controller koppeln">
-      <div class="qr-header">
-        <div>
-          <p class="qr-eyebrow">MULTI-IPAD KOPPLUNG</p>
-          <h2 class="qr-title">Controller verbinden</h2>
-        </div>
-        <button id="btn-qr-close" class="icon-close-btn" aria-label="Schließen">✕</button>
-      </div>
-
-      <div class="qr-card-body">
-        <div class="qr-frame">
-          <img id="qr-image" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Crect width='100%25' height='100%25' fill='%23f4efe6'/%3E%3C/svg%3E" alt="QR-Code für Smartphone-Controller" />
-        </div>
-        <div class="qr-details">
-          <p class="qr-hint">
-            Scanne den Code mit einem Smartphone, um diesem iPad (<strong><span id="qr-display-label">IPAD-1</span></strong>) beizutreten.
-            Bis zu 4 Smartphones teilen sich den Splitscreen dieses iPads in derselben 3D-Welt.
+    <!-- ====================================================================
+         1-CLICK PC JOIN OVERLAY (OVER LIVE ORBITING 3D FOREST)
+         ==================================================================== -->
+    <section id="join-overlay" class="overlay-backdrop">
+      <div class="join-panel">
+        <div class="join-header">
+          <div class="brand-row">
+            <span class="brand-ember"></span>
+            <span class="brand-kicker">PC FIRST-PERSON 3D SURVIVAL</span>
+          </div>
+          <h1>NIGHTFALL</h1>
+          <p class="join-sub">
+            Überlebe in einem dichten, unheimlichen Bergwald voller Monster, Gewitter &amp; Blutmond-Nächte.
+            Alleine oder direkt per Raumcode-Link mit Freunden am PC.
           </p>
-          <div class="qr-url-row">
-            <input id="qr-url-input" type="text" readonly aria-label="Controller-URL" />
-            <button id="btn-copy-url" class="mini-btn">Kopieren</button>
-          </div>
-          <div class="qr-meta-row">
-            <span id="qr-network-mode" class="net-tag">Netzwerk wird geprüft…</span>
-            <span id="model-status-tag" class="net-tag">3D-Modelle laden…</span>
-          </div>
         </div>
-      </div>
 
-      <form id="session-form" class="session-form">
-        <label class="field-box">
-          <span>Display-ID (dieses iPad)</span>
-          <input id="input-display-id" type="text" maxlength="20" placeholder="IPAD-1" />
-        </label>
-        <label class="field-box">
-          <span>Welt / Raum (?room=)</span>
-          <input id="input-room-id" type="text" maxlength="24" placeholder="forest" />
-        </label>
-        <button type="submit" class="apply-btn">Wechseln</button>
-      </form>
+        <form id="join-form" class="join-form">
+          <div class="join-inputs">
+            <label class="field">
+              <span>Dein Name</span>
+              <input id="input-name" type="text" maxlength="18" placeholder="z. B. Nico" autocomplete="nickname" />
+            </label>
+            <label class="field">
+              <span>Raumcode (für Freunde)</span>
+              <div class="room-input-row">
+                <input id="input-room" type="text" maxlength="24" value="forest" />
+                <button type="button" id="btn-random-room" class="ghost-btn" title="Neuen zufälligen Raumcode erstellen">Neu</button>
+              </div>
+            </label>
+          </div>
 
-      <div class="paired-roster">
-        <div class="roster-head">
-          <span>Verbunden auf diesem iPad</span>
-          <span id="paired-count-text">0 / 4</span>
+          <div class="join-actions">
+            <button type="submit" id="btn-play" class="primary-play-btn" disabled>
+              Lade 3D-Welt…
+            </button>
+            <button type="button" id="btn-copy-invite-start" class="secondary-btn">
+              Einladungslink kopieren
+            </button>
+          </div>
+        </form>
+
+        <div class="controls-preview">
+          <div><kbd>WASD</kbd> Bewegen &amp; <kbd>Shift</kbd> Sprint</div>
+          <div><kbd>Leertaste</kbd> Springen &amp; <kbd>C</kbd> Ausweichen</div>
+          <div><kbd>Maus</kbd> Umsehen (Pointer Lock)</div>
+          <div><kbd>LKM</kbd> Schlagen / Bogen spannen</div>
+          <div><kbd>RKM</kbd> Blocken &amp; Timing-Parieren</div>
+          <div><kbd>1–4</kbd> Axt · Speer · Bogen · Fackel</div>
+          <div><kbd>B</kbd> Baumenü + 3D-Vorschau (<kbd>R</kbd> Drehen)</div>
+          <div><kbd>E</kbd> Interagieren · <kbd>Q</kbd> Essen · <kbd>F</kbd> Fackel</div>
         </div>
-        <div id="paired-list" class="paired-list">
-          <div class="empty-roster">Noch kein Smartphone gekoppelt — QR-Code scannen oder Demo-Bot / Solo testen.</div>
+
+        <div class="join-footer">
+          <span id="load-status-pill" class="status-chip">Lade lokale Three.js-Engine &amp; 18 .glb-Modelle…</span>
         </div>
       </div>
     </section>
 
-    <!-- Loading Overlay -->
-    <div id="loading-overlay" class="loading-overlay">
-      <div class="loading-card">
-        <div class="loading-ember"></div>
-        <h2>NIGHTFALL</h2>
-        <p id="loading-status">Lade lokale 3D-Engine & Low-Poly-glTF-Modelle…</p>
+    <!-- ====================================================================
+         IN-GAME PC FPS HUD
+         ==================================================================== -->
+    <div id="hud" class="hud hidden" hidden>
+      <!-- Top Left: Day, Phase, Weather, Room & Kills -->
+      <div class="hud-top-left">
+        <div class="hud-pill" id="pill-phase">
+          <span class="phase-dot" id="phase-dot"></span>
+          <strong id="hud-day">Tag 1</strong>
+          <span class="sep">•</span>
+          <span id="hud-phase">Tag</span>
+          <span class="sep">•</span>
+          <span id="hud-weather">Klar</span>
+        </div>
+        <div class="hud-pill hud-pill-subtle">
+          <span>Raum <strong id="hud-room">forest</strong></span>
+          <span class="sep">•</span>
+          <span id="hud-players">1 Spieler</span>
+          <span class="sep">•</span>
+          <span id="hud-kills">0 Kills</span>
+        </div>
+      </div>
+
+      <!-- Top Center: Compass & Event Banner -->
+      <div class="hud-top-center">
+        <div class="compass-bar" aria-hidden="true">
+          <span id="compass-heading">N</span>
+          <span class="sep">•</span>
+          <span id="compass-poi">Absturzstelle</span>
+        </div>
+        <div id="event-banner" class="event-banner" role="status"></div>
+      </div>
+
+      <!-- Top Right: Live Tactical Minimap (Expand with M) -->
+      <div id="minimap-box" class="minimap-box">
+        <canvas id="minimap-canvas" width="180" height="180"></canvas>
+        <div class="minimap-footer">
+          <span>Karte <kbd>M</kbd></span>
+          <span id="minimap-enemies">0 Gegner</span>
+        </div>
+      </div>
+
+      <!-- Center: Reticle, Bow Charge, Hit Feedback & Context Prompts -->
+      <div class="reticle-wrap">
+        <div id="crosshair" class="crosshair"></div>
+        <svg id="bow-charge-ring" class="bow-ring hidden" viewBox="0 0 44 44">
+          <circle cx="22" cy="22" r="18" class="bow-ring-bg" />
+          <circle cx="22" cy="22" r="18" id="bow-ring-fg" class="bow-ring-fg" />
+        </svg>
+        <div id="hit-marker" class="hit-marker"></div>
+        <div id="combat-feedback" class="combat-feedback"></div>
+        <div id="interact-prompt" class="interact-prompt hidden"></div>
+      </div>
+
+      <!-- 3D Ghost Build Mode Active Banner -->
+      <div id="build-mode-bar" class="build-mode-bar hidden">
+        <div class="build-mode-title">
+          <span class="ember-dot"></span>
+          <span>BAUMODUS: <strong id="ghost-name">Palisadenwand</strong></span>
+          <span id="ghost-validity" class="ghost-badge valid">Bereit</span>
+        </div>
+        <div class="build-mode-keys">
+          <span><kbd>LKM</kbd> Platzieren</span>
+          <span><kbd>R</kbd> / <kbd>Mausrad</kbd> Drehen</span>
+          <span><kbd>RKM</kbd> / <kbd>ESC</kbd> Abbrechen</span>
+        </div>
+      </div>
+
+      <!-- Bottom Left: Survival Vitals -->
+      <div class="hud-bottom-left">
+        <div class="status-badges">
+          <span id="badge-shelter" class="mini-flag hidden">Unter Dach</span>
+          <span id="badge-water" class="mini-flag flag-water hidden">Im Wasser</span>
+          <span id="badge-block" class="mini-flag flag-block hidden">Blocken aktiv</span>
+        </div>
+        <div class="vitals-panel">
+          <div class="vital-row">
+            <span class="v-name">HP</span>
+            <div class="v-track"><div id="bar-hp" class="v-fill v-hp"></div></div>
+            <span id="val-hp" class="v-num">100</span>
+          </div>
+          <div class="vital-row">
+            <span class="v-name">Wärme</span>
+            <div class="v-track"><div id="bar-warmth" class="v-fill v-warmth"></div></div>
+            <span id="val-warmth" class="v-num">100</span>
+          </div>
+          <div class="vital-row">
+            <span class="v-name">Hunger</span>
+            <div class="v-track"><div id="bar-hunger" class="v-fill v-hunger"></div></div>
+            <span id="val-hunger" class="v-num">100</span>
+          </div>
+          <div class="vital-row">
+            <span class="v-name">Ausd.</span>
+            <div class="v-track"><div id="bar-stamina" class="v-fill v-stamina"></div></div>
+            <span id="val-stamina" class="v-num">100</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Center: 4-Weapon Hotbar + Resources -->
+      <div class="hud-bottom-center">
+        <div class="resource-strip">
+          <span class="res-chip">Holz <strong id="res-wood">0</strong></span>
+          <span class="res-chip">Stein <strong id="res-stone">0</strong></span>
+          <span class="res-chip">Beeren <strong id="res-berries">0</strong> <kbd>Q</kbd></span>
+          <span class="res-chip">Pfeile <strong id="res-arrows">0</strong></span>
+          <span class="res-chip res-chip-accent"><kbd>B</kbd> Bauen</span>
+        </div>
+        <div class="hotbar" id="weapon-hotbar">
+          <button type="button" class="hotbar-slot active" data-weapon="axe">
+            <span class="slot-key">1</span>
+            <strong>Axt</strong>
+            <small>Hacken · Block</small>
+          </button>
+          <button type="button" class="hotbar-slot" data-weapon="spear">
+            <span class="slot-key">2</span>
+            <strong>Speer</strong>
+            <small>Reichweite</small>
+          </button>
+          <button type="button" class="hotbar-slot" data-weapon="bow">
+            <span class="slot-key">3</span>
+            <strong>Bogen</strong>
+            <small id="hotbar-arrows">12 Pfeile</small>
+          </button>
+          <button type="button" class="hotbar-slot" data-weapon="torch">
+            <span class="slot-key">4</span>
+            <strong>Fackel</strong>
+            <small id="hotbar-torch">Aus</small>
+          </button>
+        </div>
+      </div>
+
+      <!-- Downed Banner -->
+      <div id="downed-overlay" class="downed-overlay hidden">
+        <div class="downed-card">
+          <h2>DU BIST AM BODEN</h2>
+          <p id="downed-text">Teamkollegen können dich mit [E] wiederbeleben — Respawn läuft…</p>
+          <div class="downed-track"><div id="downed-fill" class="downed-fill"></div></div>
+        </div>
       </div>
     </div>
+
+    <!-- ====================================================================
+         SURVIVAL BUILD HANDBOOK MODAL (KEY B)
+         ==================================================================== -->
+    <section id="build-handbook" class="modal-backdrop hidden" hidden role="dialog" aria-modal="true" aria-label="Überlebens-Baumenü">
+      <div class="handbook-card">
+        <div class="handbook-header">
+          <div>
+            <p class="eyebrow">ÜBERLEBENS-HANDBUCH</p>
+            <h2>Basisbau &amp; Handwerk</h2>
+          </div>
+          <div class="handbook-res">
+            <span>Holz <strong id="hb-wood">0</strong></span>
+            <span>Stein <strong id="hb-stone">0</strong></span>
+            <span>Pfeile <strong id="hb-arrows">0</strong></span>
+          </div>
+          <button type="button" id="btn-close-handbook" class="close-x" aria-label="Schließen">✕</button>
+        </div>
+
+        <p class="handbook-tip">
+          Wähle ein Bauwerk für die <strong>3D-Geistervorschau</strong> (Drehen mit <kbd>R</kbd> / Mausrad, automatisches Einrasten bei Palisaden &amp; Toren).
+        </p>
+
+        <div id="handbook-grid" class="handbook-grid"></div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         PAUSE / ESC MENU (POINTER LOCK RELEASED)
+         ==================================================================== -->
+    <section id="pause-menu" class="modal-backdrop hidden" hidden role="dialog" aria-modal="true" aria-label="Pausenmenü">
+      <div class="pause-card">
+        <p class="eyebrow">PAUSE • MAUS FREIGEGEBEN</p>
+        <h2>NIGHTFALL</h2>
+
+        <div class="pause-actions">
+          <button type="button" id="btn-resume" class="primary-play-btn">Weiterspielen (Pointer Lock)</button>
+          <button type="button" id="btn-open-build-from-pause" class="secondary-btn">Baumenü öffnen (Taste B)</button>
+          <button type="button" id="btn-copy-invite-pause" class="secondary-btn">Freund einladen (Link kopieren)</button>
+        </div>
+
+        <div class="pause-sliders">
+          <label class="slider-row">
+            <span>Mausempfindlichkeit</span>
+            <input id="slider-sens" type="range" min="0.4" max="2.5" step="0.1" value="1.0" />
+          </label>
+          <label class="slider-row">
+            <span>Lautstärke</span>
+            <input id="slider-vol" type="range" min="0" max="1" step="0.05" value="0.72" />
+          </label>
+        </div>
+
+        <div class="pause-world-tools">
+          <p class="tools-label">Welt-Steuerung (Testen / Host)</p>
+          <div class="tool-chip-row">
+            <button type="button" class="chip-btn" data-phase="day">Tag</button>
+            <button type="button" class="chip-btn" data-phase="dusk">Dämmerung</button>
+            <button type="button" class="chip-btn" data-phase="night">Nacht</button>
+            <button type="button" class="chip-btn chip-danger" data-phase="bloodmoon">Blutmond!</button>
+          </div>
+          <div class="tool-chip-row">
+            <button type="button" class="chip-btn" data-weather="clear">Klar</button>
+            <button type="button" class="chip-btn" data-weather="fog">Nebel</button>
+            <button type="button" class="chip-btn" data-weather="rain">Regen</button>
+            <button type="button" class="chip-btn" data-weather="storm">Gewitter</button>
+          </div>
+          <div class="tool-chip-row">
+            <button type="button" id="btn-respawn" class="chip-btn">Am Flugzeugwrack respawnen</button>
+          </div>
+        </div>
+      </div>
+    </section>
   </div>
 
   <script src="/socket.io/socket.io.js"></script>
-  <script type="module" src="/js/display.js"></script>
+  <script type="module" src="/js/game.js?v=2"></script>
 </body>
 </html>
