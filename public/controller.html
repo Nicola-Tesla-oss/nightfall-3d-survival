@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="description" content="Nightfall Smartphone Twin-Stick-Controller mit Floating-Sticks, kontextabhängiger Aktion, Bau-Menü, Telemetrie und Haptik." />
+  <title>NIGHTFALL — Smartphone Controller</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e1510'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23e59024'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/css/controller.css" />
+</head>
+<body>
+  <!-- Join / Pairing Screen -->
+  <main id="join-screen" class="join-screen">
+    <div class="join-card">
+      <div class="join-eyebrow">
+        <span class="ember-dot"></span>
+        <span>NIGHTFALL CONTROLLER</span>
+      </div>
+      <h1>Dem Überlebensteam beitreten</h1>
+      <p class="join-target">
+        Verbunden mit iPad <strong id="join-display-id">IPAD-1</strong> • Welt <strong id="join-room-id">forest</strong>
+      </p>
+
+      <form id="join-form" class="join-form">
+        <label class="join-label">
+          <span>Dein Name</span>
+          <input id="player-name-input" type="text" maxlength="16" placeholder="z. B. Alex" autocomplete="nickname" />
+        </label>
+
+        <div class="join-label">
+          <span>Signal-Farbe</span>
+          <div id="color-swatches" class="color-swatches" role="radiogroup" aria-label="Farbe wählen"></div>
+        </div>
+
+        <button type="submit" id="btn-join-submit" class="join-submit-btn">
+          In den Wald starten
+        </button>
+      </form>
+      <p class="join-tip">Tipp: Querformat (Landscape) bietet den größten Platz für beide Floating-Sticks.</p>
+    </div>
+  </main>
+
+  <!-- Active Multitouch Twin-Stick Controller Deck -->
+  <section id="controller-deck" class="controller-deck hidden" aria-label="Twin-Stick Spielsteuerung">
+    <!-- Top Live Telemetry Bar -->
+    <header class="telemetry-bar">
+      <div class="tele-identity">
+        <span id="tele-dot" class="tele-dot"></span>
+        <div class="tele-id-text">
+          <strong id="tele-name">Überlebender</strong>
+          <span id="tele-phase">Tag 1 • Tag</span>
+        </div>
+      </div>
+
+      <div class="tele-vitals">
+        <div class="tele-meter">
+          <div class="tele-meter-head"><span>HP</span><span id="val-hp">100</span></div>
+          <div class="tele-track"><div id="bar-hp" class="tele-fill fill-hp"></div></div>
+        </div>
+        <div class="tele-meter">
+          <div class="tele-meter-head"><span>Wärme</span><span id="val-warmth">100</span></div>
+          <div class="tele-track"><div id="bar-warmth" class="tele-fill fill-warmth"></div></div>
+        </div>
+        <div class="tele-meter">
+          <div class="tele-meter-head"><span>Hunger</span><span id="val-hunger">100</span></div>
+          <div class="tele-track"><div id="bar-hunger" class="tele-fill fill-hunger"></div></div>
+        </div>
+        <div class="tele-meter">
+          <div class="tele-meter-head"><span>Ausd.</span><span id="val-stamina">100</span></div>
+          <div class="tele-track"><div id="bar-stamina" class="tele-fill fill-stamina"></div></div>
+        </div>
+      </div>
+
+      <div class="tele-inventory">
+        <span class="inv-chip">Holz <strong id="inv-wood">0</strong></span>
+        <span class="inv-chip">Stein <strong id="inv-stone">0</strong></span>
+        <span class="inv-chip">Beeren <strong id="inv-berries">0</strong></span>
+      </div>
+    </header>
+
+    <!-- Teammate SOS / Toast Notifications -->
+    <div id="sos-alert" class="sos-alert hidden" role="alert"></div>
+    <div id="ctrl-toast" class="ctrl-toast" role="status"></div>
+
+    <!-- Split Floating Multitouch Stick Field -->
+    <div class="stick-field">
+      <!-- Left Floating Movement + Auto-Sprint Stick Zone -->
+      <div id="zone-left" class="stick-zone stick-zone-left">
+        <div class="zone-guide">
+          <span>BEWEGEN</span>
+          <small>Außenrand = Auto-Sprint</small>
+        </div>
+        <div id="stick-left-base" class="stick-base hidden">
+          <div class="stick-sprint-ring"></div>
+          <div id="stick-left-knob" class="stick-knob"></div>
+          <span id="sprint-tag" class="sprint-tag">SPRINT</span>
+        </div>
+      </div>
+
+      <!-- Right Floating Look / Aim Stick Zone -->
+      <div id="zone-right" class="stick-zone stick-zone-right">
+        <div class="zone-guide">
+          <span>UMSEHEN / ZIELEN</span>
+          <small>Kamera frei drehen</small>
+        </div>
+        <div id="stick-right-base" class="stick-base hidden">
+          <div id="stick-right-knob" class="stick-knob stick-knob-look"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right-Side Ergonomic Action Controls -->
+    <div class="action-cluster">
+      <div class="secondary-actions">
+        <button id="btn-torch" class="sec-btn" type="button">
+          <span class="sec-label">Fackel</span>
+          <small id="torch-sub">Aus</small>
+        </button>
+        <button id="btn-eat" class="sec-btn" type="button">
+          <span class="sec-label">Essen</span>
+          <small id="eat-sub">0 Beeren</small>
+        </button>
+        <button id="btn-build-open" class="sec-btn sec-btn-build" type="button">
+          <span class="sec-label">Bauen</span>
+          <small>3 Pläne</small>
+        </button>
+      </div>
+
+      <!-- Context-Sensitive Primary Action Button (Tap & Hold) -->
+      <button id="btn-main-action" class="main-action-btn tone-crimson" type="button">
+        <span id="action-progress-bar" class="action-progress-bar"></span>
+        <span id="action-label" class="action-label">Schlagen</span>
+        <span id="action-target" class="action-target">Halten</span>
+      </button>
+    </div>
+
+    <!-- Build Menu Overlay -->
+    <div id="build-modal" class="build-modal hidden" role="dialog" aria-modal="true" aria-label="Bau-Menü">
+      <div class="build-sheet">
+        <div class="build-head">
+          <div>
+            <p class="build-eyebrow">BASISBAU</p>
+            <h2>Struktur vor dir errichten</h2>
+          </div>
+          <button id="btn-build-close" class="close-btn" type="button" aria-label="Schließen">✕</button>
+        </div>
+        <div id="build-grid" class="build-grid"></div>
+      </div>
+    </div>
+
+    <!-- Downed State Overlay -->
+    <div id="downed-overlay" class="downed-overlay hidden">
+      <div class="downed-card">
+        <h2>AM BODEN — SOS</h2>
+        <p id="downed-message">Ein Teamkollege kann dich mit [Heilen] wiederbeleben.</p>
+        <div class="downed-progress-track">
+          <div id="downed-progress-fill" class="downed-progress-fill"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script type="module" src="/js/controller.js"></script>
+</body>
+</html>
