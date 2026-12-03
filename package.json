@@ -8,6 +8,7 @@
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",
     "generate-models": "node scripts/generate-models.mjs",
+    "build-standalone": "node scripts/build-standalone.mjs",
     "verify": "node scripts/verify.mjs"
   },
   "engines": {

@@ -27,8 +27,12 @@ Atmosphärisches **PC-First-Person-3D-Survival-Spiel im Browser** (inspiriert vo
 - **Überlebens-Baumenü (`B`) + echte 3D-Ghost-Vorschau**:
   - **7 Bauwerke + Pfeil-Handwerk**: *Lagerfeuer*, *Fackelständer*, *Palisadenwand* (rastet automatisch aneinander ein!), *Palisadentor* (mit `E` öffnen/schließen), *Stachelfalle*, *Wachturm* (begehbare Schützenplattform!) und *Holzhütte*.
   - Drehen mit **`R` / Mausrad**, grüne/blaue/rote Live-Gültigkeitsvorschau direkt auf dem Terrain.
+- **Stilisierte Flat-Shaded-Low-Poly-Grafik (Dusk / Abenddämmerung)**:
+  - Hart facettierte matte Low-Poly-Geometrie (`flatShading: true`), Dämmerungs-Himmelsshader (Indigo → Lavendel → Pfirsich/Korallenorange + stilisierte Wolkenstreifen), gestaffelter Höhen-/Distanznebel mit schneebedeckter Bergkette & Wald-Silhouetten, ruhig spiegelndes Wasser, starker Warm-Kalt-Lichtkontrast (flackernde Lagerfeuer, Hängekessel-Dreibein & Laternen vs. kühle bläulich-violette Schatten) sowie **ACES Filmic Tone Mapping + selektiver Bloom** (nur auf Feuer, Funken, Laternen & Monsteraugen).
 - **18 prozedurale glTF-2.0-`.glb`-Modelle & reine Web-Audio-API-Synthese**:
   - Lokale Three.js-Engine (`/vendor/three/`), automatische prozedurale Fallbacks und 100 % synthetisierter Sound (Wind, Regen, Donner, Feuer, Holzhacken, Bogen, Parieren, Mutanten-Brüllen, Blutmond-Horn).
+- **Standalone Offline-HTML (`nightfall-standalone.html`)**:
+  - Das komplette 3D-Spiel (inkl. Three.js, Post-Processing, aller 18 prozeduralen Low-Poly-Modelle, Web-Audio-Sound und In-Browser-Survival-Simulation) als **einzelne, eigenständige `.html`-Datei** — einfach herunterladen und direkt per Doppelklick im Browser spielen, ganz ohne Server oder Internetverbindung.
 
 ---
 
@@ -54,11 +58,21 @@ Atmosphärisches **PC-First-Person-3D-Survival-Spiel im Browser** (inspiriert vo
 
 ---
 
-## Lokal starten & Verifizieren
+## Direkt als Standalone-HTML spielen (ohne Server)
+
+Lade [`nightfall-standalone.html`](nightfall-standalone.html) herunter und öffne sie direkt per Doppelklick in Chrome, Edge, Firefox oder Safari.  
+Um die Standalone-Datei nach Änderungen neu zu bauen:
+
+```bash
+npm run build-standalone
+```
+
+## Als Multiplayer-Website lokal starten & verifizieren
 
 ```bash
 npm ci
 npm run generate-models
+npm run build-standalone
 npm run verify
 npm start
 ```

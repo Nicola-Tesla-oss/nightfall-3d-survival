@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   BUILD_RECIPES,
   CRAFT_RECIPES,
@@ -23,8 +27,11 @@ import {
 } from '/shared/terrain.js';
 import {
   ModelLibrary,
+  buildBackgroundVista,
   buildInstancedForestFlora,
   createFirstPersonWeaponRig,
+  createLayeredLowPolyFire,
+  getVisualTerrainHeight,
 } from '/js/models.js';
 import { SurvivalAudioEngine } from '/js/audio.js';
 
@@ -106,6 +113,24 @@ class NightfallPCGame {
     this.arrowMeshes = new Map();
     this.fallingTrees = [];
     this.particles = [];
+    this.landmarkLights = [];
+
+    // Reusable scratch Colors for zero-allocation per-frame atmosphere interpolation
+    this._colZenith = new THREE.Color();
+    this._colMid = new THREE.Color();
+    this._colHorizon = new THREE.Color();
+    this._colFog = new THREE.Color();
+    this._colHemiSky = new THREE.Color();
+    this._colHemiGround = new THREE.Color();
+    this._colSun = new THREE.Color();
+    this._colShadowFill = new THREE.Color();
+    this._colCloud = new THREE.Color();
+    this._colCloudShadow = new THREE.Color();
+    this._colWaterBase = new THREE.Color();
+    this._colWaterDeep = new THREE.Color();
+    this._colFireWarmA = new THREE.Color(0xff7a24);
+    this._colFireWarmB = new THREE.Color(0xffb042);
+    this._colFlash = new THREE.Color(0xdbe8ff);
 
     // Subsystems
     this.models = new ModelLibrary();
@@ -125,7 +150,8 @@ class NightfallPCGame {
   }
 
   /* ==========================================================================
-   * THREE.JS SCENE, TERRAIN, WATER, INSTANCED FLORA, RAIN & WEAPON RIG
+   * THREE.JS SCENE: DUSK SKY SHADER, WARM-COLD LIGHTING, FLAT TERRAIN,
+   * REFLECTIVE WATER, ALPINE VISTA, EMBER SPARKS & ACES + SELECTIVE BLOOM
    * ========================================================================== */
   _initThree() {
     this.renderer = new THREE.WebGLRenderer({
@@ -136,62 +162,80 @@ class NightfallPCGame {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = 1.04;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x88b4c9);
-    this.scene.fog = new THREE.FogExp2(0x7ca7b8, 0.011);
+    this.scene.background = new THREE.Color(0x5e7596);
+    this.scene.fog = new THREE.FogExp2(0x5e7596, 0.0086);
 
-    this.camera = new THREE.PerspectiveCamera(74, window.innerWidth / window.innerHeight, 0.08, 290);
+    this.camera = new THREE.PerspectiveCamera(74, window.innerWidth / window.innerHeight, 0.08, 430);
     this.camera.rotation.order = 'YXZ';
 
-    // First-Person Weapon Rig (Axe, Spear, Bow, Torch)
+    // First-Person Weapon Rig (Axe, Spear, Bow, 3-Layer Low-Poly Torch)
     this.fpRig = createFirstPersonWeaponRig();
-    this.fpTorchLight = new THREE.PointLight(0xff9234, 0, 28, 1.32);
+    this.fpTorchLight = new THREE.PointLight(0xff8e2e, 0, 30, 1.32);
     this.fpTorchLight.position.set(-0.22, 0.08, -0.58);
     this.camera.add(this.fpRig.rig);
     this.camera.add(this.fpTorchLight);
     this.fpRig.rig.visible = false;
     this.scene.add(this.camera);
 
-    // Lighting
-    this.hemiLight = new THREE.HemisphereLight(0xbcd8eb, 0x263522, 0.9);
+    // Warm-Cold Contrast Lighting Rig
+    // Global cool violet-blue sky fill above (#6E7BB8) + dark forest-green/brown below (#2A332B)
+    this.hemiLight = new THREE.HemisphereLight(0x6e7bb8, 0x2a332b, 1.38);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff1d6, 1.55);
-    this.sunLight.position.set(45, 72, 30);
+    // Cool bluish-violet shadow fill so shaded facets & cast shadows are NEVER pure black
+    this.ambientNight = new THREE.AmbientLight(0x5665a6, 0.5);
+    this.scene.add(this.ambientNight);
+
+    // Subtle cool twilight sky back-fill opposite the horizon sun (gives shadowed rock/tree facets cool slate-violet depth!)
+    this.coolFillLight = new THREE.DirectionalLight(0x6e7bb8, 0.56);
+    this.coolFillLight.position.set(-72, 36, 76);
+    this.coolFillLight.castShadow = false;
+    this.scene.add(this.coolFillLight);
+
+    // Warm muted horizon DirectionalLight (#FF9B6A) with soft 1024x1024 shadows for stable FPS
+    this.sunLight = new THREE.DirectionalLight(0xff9b6a, 1.52);
+    this.sunLight.position.set(78, 30, -82);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 6;
-    this.sunLight.shadow.camera.far = 230;
-    const d = 88;
+    this.sunLight.shadow.camera.far = 220;
+    const d = 64;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.04;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    this.ambientNight = new THREE.AmbientLight(0x1b2a42, 0.16);
-    this.scene.add(this.ambientNight);
+    // Lightweight procedural Dusk PMREM Environment Map so metallic props (axe blade, pot, lantern frame)
+    // reflect cool indigo-lavender sky & coral horizon instead of turning black!
+    this._buildDuskEnvironmentMap();
 
-    // Celestial Orb (Sun / Moon / Blood Moon)
+    // Celestial Orb (Sun / Moon / Blood Moon — subtle HDR for horizon glow)
     this.celestialOrb = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(5.2, 1),
-      new THREE.MeshBasicMaterial({ color: 0xffe4a0, fog: false })
+      new THREE.IcosahedronGeometry(5.6, 1),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffc994).multiplyScalar(1.35), fog: false })
     );
     this.scene.add(this.celestialOrb);
 
+    this._buildSkyDome();
     this._buildStarfield();
     this._buildTerrainMesh();
     this._buildWaterPlane();
+    this.vista = buildBackgroundVista(this.scene);
     this._buildRainSystem();
     this._buildFireflies();
+    this._initEmberSparks();
 
-    // Lush GPU-Instanced Grass, Ferns, Mossy Fallen Logs & Pebbles
+    // GPU-Instanced Flat-Shaded Grass Blades, Ferns, Orange-Red Berry Accents & Slate Rocks
     buildInstancedForestFlora(this.scene);
 
     this.worldGroup = new THREE.Group();
@@ -200,36 +244,233 @@ class NightfallPCGame {
     this.ghostGroup = new THREE.Group();
     this.scene.add(this.ghostGroup);
 
+    // Post-Processing: ACES Filmic Tone Mapping + Selective UnrealBloomPass
+    this._initPostProcessing();
+
     window.addEventListener('resize', () => {
-      this.renderer.setSize(window.innerWidth, window.innerHeight, false);
-      this.camera.aspect = window.innerWidth / window.innerHeight;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const pr = Math.min(window.devicePixelRatio || 1, 2);
+      this.renderer.setPixelRatio(pr);
+      this.renderer.setSize(w, h, false);
+      this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
+      if (this.composer) {
+        this.composer.setPixelRatio(pr);
+        this.composer.setSize(w, h);
+      }
+      if (this.bloomPass) {
+        this.bloomPass.setSize(w, h);
+      }
     });
   }
 
+  _initPostProcessing() {
+    this.composer = null;
+    this.bloomPass = null;
+    try {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const pr = Math.min(window.devicePixelRatio || 1, 2);
+      const rt = new THREE.WebGLRenderTarget(Math.max(1, Math.floor(w * pr)), Math.max(1, Math.floor(h * pr)), {
+        type: THREE.HalfFloatType,
+        samples: this.renderer.capabilities.isWebGL2 ? 4 : 0,
+      });
+      this.composer = new EffectComposer(this.renderer, rt);
+      this.composer.setPixelRatio(pr);
+      this.composer.setSize(w, h);
+
+      const renderPass = new RenderPass(this.scene, this.camera);
+      this.composer.addPass(renderPass);
+
+      // Selective Bloom: high threshold (~0.92) targets ONLY fire, sparks, lanterns, eyes & horizon strip
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.4, 0.44, 0.92);
+      this.composer.addPass(this.bloomPass);
+
+      const outputPass = new OutputPass();
+      this.composer.addPass(outputPass);
+    } catch (err) {
+      console.warn('[Render] Falling back to direct renderer (Post-Processing unavailable):', err?.message || err);
+      this.composer = null;
+      this.bloomPass = null;
+    }
+  }
+
+  _buildDuskEnvironmentMap() {
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const envScene = new THREE.Scene();
+      const envGeo = new THREE.SphereGeometry(20, 24, 16);
+      const envMat = new THREE.ShaderMaterial({
+        vertexShader: `
+          varying vec3 vDir;
+          void main() {
+            vDir = normalize(position);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          varying vec3 vDir;
+          void main() {
+            float y = vDir.y;
+            vec3 ground = vec3(0.18, 0.21, 0.28);
+            vec3 horizon = vec3(0.95, 0.56, 0.43);
+            vec3 mid = vec3(0.42, 0.40, 0.58);
+            vec3 zenith = vec3(0.22, 0.26, 0.46);
+            vec3 sky = mix(horizon, mid, smoothstep(0.0, 0.3, max(0.0, y)));
+            sky = mix(sky, zenith, smoothstep(0.25, 0.85, max(0.0, y)));
+            vec3 col = y < 0.0 ? mix(horizon * 0.55, ground, smoothstep(0.0, -0.45, y)) : sky;
+            gl_FragColor = vec4(col, 1.0);
+          }
+        `,
+        side: THREE.BackSide,
+      });
+      envScene.add(new THREE.Mesh(envGeo, envMat));
+      const rt = pmrem.fromScene(envScene, 0.04);
+      this.scene.environment = rt.texture;
+      if ('environmentIntensity' in this.scene) {
+        this.scene.environmentIntensity = 0.68;
+      }
+      envGeo.dispose();
+      envMat.dispose();
+      pmrem.dispose();
+    } catch {
+      // Safe fallback on constrained WebGL1 contexts
+    }
+  }
+
+  _buildSkyDome() {
+    const skyGeo = new THREE.SphereGeometry(320, 32, 20);
+    this.skyUniforms = {
+      uZenith: { value: new THREE.Color(0x323c6b) },
+      uMid: { value: new THREE.Color(0x665e8a) },
+      uHorizon: { value: new THREE.Color(0xf48c6a) },
+      uCloudColor: { value: new THREE.Color(0xf69c84) },
+      uCloudShadow: { value: new THREE.Color(0x9a6d8e) },
+      uSunDir: { value: new THREE.Vector3(0.62, 0.16, -0.76).normalize() },
+      uHorizonGlow: { value: 0.38 },
+      uCloudOpacity: { value: 0.9 },
+      uTime: { value: 0 },
+    };
+
+    const skyMat = new THREE.ShaderMaterial({
+      uniforms: this.skyUniforms,
+      vertexShader: `
+        varying vec3 vWorldDir;
+        void main() {
+          vWorldDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uZenith;
+        uniform vec3 uMid;
+        uniform vec3 uHorizon;
+        uniform vec3 uCloudColor;
+        uniform vec3 uCloudShadow;
+        uniform vec3 uSunDir;
+        uniform float uHorizonGlow;
+        uniform float uCloudOpacity;
+        uniform float uTime;
+        varying vec3 vWorldDir;
+
+        // Crisp stylized flat low-poly cloud ribbon mask (no noisy photoreal fbm)
+        float stylizedRibbon(float ang, float h, float centerAng, float centerH, float halfW, float halfH, float skew) {
+          float da = mod(ang - centerAng + 3.14159265, 6.2831853) - 3.14159265;
+          float dh = h - centerH - da * skew;
+          float edge = abs(da) / halfW + abs(dh) / halfH;
+          return 1.0 - smoothstep(0.84, 1.0, edge);
+        }
+
+        void main() {
+          vec3 dir = normalize(vWorldDir);
+          float h = clamp(dir.y, 0.0, 1.0);
+
+          // Vertical dusk gradient: #F48C6A horizon -> #665E8A dusty lavender -> #323C6B deep indigo zenith
+          vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.28, h));
+          col = mix(col, uZenith, smoothstep(0.24, 0.78, h));
+
+          // Warm coral-peach sunset glow band along the horizon azimuth (catches subtle selective Bloom!)
+          vec3 sunHoriz = normalize(vec3(uSunDir.x, 0.04, uSunDir.z));
+          float azim = max(0.0, dot(normalize(vec3(dir.x, 0.0, dir.z)), normalize(vec3(sunHoriz.x, 0.0, sunHoriz.z))));
+          float horizonBand = exp(-h * 10.2) * pow(azim, 2.2);
+          col += uHorizon * (horizonBand * uHorizonGlow);
+
+          // Few crisp flat stylized coral-pink cloud ribbons floating visibly above the alpine peaks
+          float ang = atan(dir.z, dir.x) + uTime * 0.003;
+          float c1 = stylizedRibbon(ang, h, -1.18, 0.22, 0.24, 0.017, 0.03);
+          float c2 = stylizedRibbon(ang, h, -0.96, 0.265, 0.18, 0.013, -0.022);
+          float c3 = stylizedRibbon(ang, h, -1.42, 0.185, 0.22, 0.015, 0.02);
+          float c4 = stylizedRibbon(ang, h, -0.35, 0.295, 0.2, 0.014, -0.018);
+          float c5 = stylizedRibbon(ang, h, 0.45, 0.23, 0.24, 0.015, -0.015);
+          float c6 = stylizedRibbon(ang, h, 1.95, 0.24, 0.26, 0.016, 0.02);
+          float c7 = stylizedRibbon(ang, h, -2.35, 0.25, 0.22, 0.014, -0.018);
+          float cloudMask = clamp(max(max(max(c1, c2), max(c3, c4)), max(max(c5, c6), c7)), 0.0, 1.0);
+
+          // Two-tone flat shading inside cloud ribbons (warm coral-pink base, softer dusty mauve top)
+          vec3 ribbonCol = mix(uCloudColor, uCloudShadow, smoothstep(0.17, 0.3, h) * 0.36);
+          ribbonCol *= (1.0 + pow(azim, 2.6) * 0.2 * uHorizonGlow);
+          col = mix(col, ribbonCol, cloudMask * uCloudOpacity * smoothstep(0.04, 0.11, h));
+
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+    });
+
+    this.skyDome = new THREE.Mesh(skyGeo, skyMat);
+    this.skyDome.renderOrder = -10;
+    this.scene.add(this.skyDome);
+  }
+
   _buildTerrainMesh() {
-    const geo = new THREE.PlaneGeometry(TERRAIN_SIZE, TERRAIN_SIZE, TERRAIN_SEGMENTS, TERRAIN_SEGMENTS);
-    geo.rotateX(-Math.PI / 2);
+    const indexed = new THREE.PlaneGeometry(TERRAIN_SIZE, TERRAIN_SIZE, TERRAIN_SEGMENTS, TERRAIN_SEGMENTS);
+    indexed.rotateX(-Math.PI / 2);
+
+    const iPos = indexed.attributes.position;
+    for (let i = 0; i < iPos.count; i++) {
+      const x = iPos.getX(i);
+      const z = iPos.getZ(i);
+      // Identical to getTerrainHeight across the playable map, smooth foothill rim outside r > 102
+      iPos.setY(i, getVisualTerrainHeight(x, z));
+    }
+
+    // Strictly non-indexed flat-shaded low-poly triangles with clean per-face color facets
+    const geo = indexed.toNonIndexed();
+    indexed.dispose();
 
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i);
-      const z = pos.getZ(i);
-      const y = getTerrainHeight(x, z);
-      pos.setY(i, y);
-      const c = getTerrainColor(x, z, y);
-      colors[i * 3] = c.r;
-      colors[i * 3 + 1] = c.g;
-      colors[i * 3 + 2] = c.b;
+    for (let i = 0; i < pos.count; i += 3) {
+      const cx = (pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3;
+      const cy = (pos.getY(i) + pos.getY(i + 1) + pos.getY(i + 2)) / 3;
+      const cz = (pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2)) / 3;
+
+      const c = getTerrainColor(cx, cz, cy);
+      // Subtle deterministic per-triangle tonal variation (±4%) makes flat low-poly facets pop cleanly
+      const facetHash = Math.sin(cx * 12.9898 + cz * 78.233) * 43758.5453;
+      const facetFrac = facetHash - Math.floor(facetHash);
+      const shade = 0.96 + facetFrac * 0.08;
+
+      const r = c.r * shade;
+      const g = c.g * shade;
+      const b = c.b * shade;
+      for (let v = 0; v < 3; v++) {
+        const idx = (i + v) * 3;
+        colors[idx] = r;
+        colors[idx + 1] = g;
+        colors[idx + 2] = b;
+      }
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
 
     const mat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.96,
-      metalness: 0.02,
+      roughness: 0.93,
+      metalness: 0.0,
       flatShading: true,
     });
     this.terrainMesh = new THREE.Mesh(geo, mat);
@@ -238,20 +479,262 @@ class NightfallPCGame {
   }
 
   _buildWaterPlane() {
-    const waterGeo = new THREE.PlaneGeometry(210, 210, 32, 32);
+    const waterGeo = new THREE.PlaneGeometry(220, 220, 72, 72);
     waterGeo.rotateX(-Math.PI / 2);
-    this.waterMaterial = new THREE.MeshStandardMaterial({
-      color: 0x1d5263,
-      roughness: 0.18,
-      metalness: 0.32,
+
+    // Precompute local water depth per vertex so shallow banks show dark shoreline silhouette reflection
+    const pos = waterGeo.attributes.position;
+    const depths = new Float32Array(pos.count);
+    for (let i = 0; i < pos.count; i++) {
+      const wx = pos.getX(i);
+      const wz = pos.getZ(i);
+      depths[i] = Math.max(0, WATER_LEVEL - getTerrainHeight(wx, wz));
+    }
+    waterGeo.setAttribute('aDepth', new THREE.BufferAttribute(depths, 1));
+
+    this.waterUniforms = {
+      uTime: { value: 0 },
+      uBaseColor: { value: new THREE.Color(0x365274) },
+      uDeepColor: { value: new THREE.Color(0x253b59) },
+      uShoreReflectColor: { value: new THREE.Color(0x1e2e45) },
+      uSkyHorizon: { value: new THREE.Color(0xf48c6a) },
+      uSkyMid: { value: new THREE.Color(0x665e8a) },
+      uSkyZenith: { value: new THREE.Color(0x323c6b) },
+      uSunDir: { value: new THREE.Vector3(0.62, 0.16, -0.76).normalize() },
+      uFogColor: { value: new THREE.Color(0x5e7596) },
+      uFogDensity: { value: 0.0082 },
+      uSunSpecStrength: { value: 0.52 },
+    };
+
+    this.waterMaterial = new THREE.ShaderMaterial({
+      uniforms: this.waterUniforms,
+      vertexShader: `
+        attribute float aDepth;
+        uniform float uTime;
+        varying vec3 vWorldPos;
+        varying float vDepth;
+        void main() {
+          vDepth = aDepth;
+          vec3 p = position;
+          p.y += sin(p.x * 0.22 + uTime * 0.75) * cos(p.z * 0.2 - uTime * 0.6) * 0.022;
+          vec4 wp = modelMatrix * vec4(p, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uBaseColor;
+        uniform vec3 uDeepColor;
+        uniform vec3 uShoreReflectColor;
+        uniform vec3 uSkyHorizon;
+        uniform vec3 uSkyMid;
+        uniform vec3 uSkyZenith;
+        uniform vec3 uSunDir;
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+        uniform float uSunSpecStrength;
+        varying vec3 vWorldPos;
+        varying float vDepth;
+
+        void main() {
+          vec3 viewVec = cameraPosition - vWorldPos;
+          float dist = length(viewVec);
+          vec3 V = viewVec / max(dist, 0.0001);
+
+          // Fine calm horizontal evening ripples (natural shimmering broken reflections, zero banding)
+          float w1 = sin(vWorldPos.z * 4.2 + sin(vWorldPos.x * 0.75) * 1.4 + uTime * 0.85);
+          float w2 = sin(vWorldPos.z * 8.6 - vWorldPos.x * 0.9 - uTime * 0.65);
+          float w3 = cos(vWorldPos.x * 2.1 + vWorldPos.z * 1.9 + uTime * 0.5);
+          vec3 N = normalize(vec3((w2 + w3) * 0.015, 1.0, (w1 * 0.6 + w2 * 0.4) * 0.028));
+
+          // Reflect view ray into dusk sky gradient
+          vec3 R = reflect(-V, N);
+          float rh = clamp(R.y, 0.0, 1.0);
+          vec3 skyRefl = mix(uSkyHorizon, uSkyMid, smoothstep(0.0, 0.26, rh));
+          skyRefl = mix(skyRefl, uSkyZenith, smoothstep(0.22, 0.76, rh));
+
+          // Subtle shimmering peach-coral sunset reflection path across the calm water
+          vec3 sunFlat = normalize(vec3(uSunDir.x, 0.12, uSunDir.z));
+          float sunAlign = pow(max(0.0, dot(normalize(vec3(R.x, 0.12, R.z)), sunFlat)), 10.0);
+          float shimmer = 0.62 + 0.38 * smoothstep(-0.2, 0.85, w1 * 0.55 + w2 * 0.45);
+          skyRefl += uSkyHorizon * sunAlign * shimmer * uSunSpecStrength;
+
+          // Deep cool blue-grey water body blended calmly with sky reflection via Fresnel
+          float fresnel = clamp(0.14 + 0.62 * pow(1.0 - max(dot(N, V), 0.0), 3.0), 0.0, 0.78);
+          vec3 waterBody = mix(uBaseColor, uDeepColor, smoothstep(0.15, 2.4, vDepth));
+          vec3 col = mix(waterBody, skyRefl, fresnel);
+
+          // Darker pine & bank silhouette reflection hugging shallow shorelines
+          float shoreBand = smoothstep(0.04, 0.38, vDepth) * (1.0 - smoothstep(0.55, 2.0, vDepth));
+          float shoreRipple = 0.8 + 0.2 * w1;
+          col = mix(col, uShoreReflectColor, shoreBand * 0.58 * shoreRipple);
+
+          // Soft pale slate waterline edge
+          float foamEdge = 1.0 - smoothstep(0.0, 0.18, vDepth);
+          col = mix(col, mix(uBaseColor, uFogColor, 0.48), foamEdge * 0.3);
+
+          // Seamless exponential distance fog into blue-grey valley haze
+          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
+          col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+          float alpha = clamp(0.88 + smoothstep(0.0, 0.5, vDepth) * 0.1, 0.88, 0.98);
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
       transparent: true,
-      opacity: 0.78,
-      flatShading: true,
+      depthWrite: true,
     });
+
     this.waterMesh = new THREE.Mesh(waterGeo, this.waterMaterial);
     this.waterMesh.position.y = WATER_LEVEL;
-    this.waterMesh.receiveShadow = true;
     this.scene.add(this.waterMesh);
+  }
+
+  _initEmberSparks() {
+    const count = 200;
+    this._emberCount = count;
+    this._emberPos = new Float32Array(count * 3);
+    this._emberVel = new Float32Array(count * 3);
+    this._emberLife = new Float32Array(count);
+    this._emberMaxLife = new Float32Array(count);
+    this._emberPhase = new Float32Array(count);
+    this._emberColor = new Float32Array(count * 3);
+    this._emberSize = new Float32Array(count);
+    this._emberCursor = 0;
+
+    for (let i = 0; i < count; i++) {
+      this._emberLife[i] = 0;
+      this._emberMaxLife[i] = 1;
+      this._emberPos[i * 3 + 1] = -999;
+      this._emberSize[i] = 0;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(this._emberPos, 3));
+    geo.setAttribute('aColor', new THREE.BufferAttribute(this._emberColor, 3));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(this._emberSize, 1));
+
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+      },
+      vertexShader: `
+        attribute vec3 aColor;
+        attribute float aSize;
+        uniform float uPixelRatio;
+        varying vec3 vColor;
+        void main() {
+          vColor = aColor;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = clamp((aSize * uPixelRatio * 108.0) / max(-mv.z, 0.5), 0.0, 14.0);
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vColor;
+        void main() {
+          // Fine crisp low-poly diamond ember spark catching selective Bloom softly
+          vec2 p = abs(gl_PointCoord * 2.0 - 1.0);
+          float d = p.x + p.y;
+          if (d > 1.0) discard;
+          float core = smoothstep(1.0, 0.2, d);
+          gl_FragColor = vec4(vColor * (0.9 + core * 0.5), core);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+    });
+
+    this.emberPoints = new THREE.Points(geo, mat);
+    this.emberPoints.frustumCulled = false;
+    this.scene.add(this.emberPoints);
+    this._emberSpawnAccum = 0;
+  }
+
+  _spawnEmberSpark(x, y, z, spread = 0.32, speedScale = 1.0) {
+    const i = this._emberCursor;
+    this._emberCursor = (this._emberCursor + 1) % this._emberCount;
+
+    this._emberPos[i * 3] = x + (Math.random() - 0.5) * spread * 2;
+    this._emberPos[i * 3 + 1] = y + Math.random() * 0.25;
+    this._emberPos[i * 3 + 2] = z + (Math.random() - 0.5) * spread * 2;
+
+    this._emberVel[i * 3] = (Math.random() - 0.5) * 0.55;
+    this._emberVel[i * 3 + 1] = (1.3 + Math.random() * 1.4) * speedScale;
+    this._emberVel[i * 3 + 2] = (Math.random() - 0.5) * 0.55;
+
+    const maxLife = 1.2 + Math.random() * 1.6;
+    this._emberMaxLife[i] = maxLife;
+    this._emberLife[i] = maxLife;
+    this._emberPhase[i] = Math.random() * Math.PI * 2;
+  }
+
+  _updateEmberSparks(dt, tSec) {
+    if (!this.emberPoints) return;
+
+    // Emit rising glowing sparks from every active campfire & torch stand
+    this._emberSpawnAccum += dt;
+    if (this._emberSpawnAccum >= 0.068) {
+      this._emberSpawnAccum = 0;
+      for (const entry of this.structureEntries.values()) {
+        if (entry.type === 'campfire') {
+          this._spawnEmberSpark(entry.group.position.x, entry.group.position.y + 0.62, entry.group.position.z, 0.38, 1.0);
+          if (Math.random() < 0.45) {
+            this._spawnEmberSpark(entry.group.position.x, entry.group.position.y + 0.85, entry.group.position.z, 0.3, 1.15);
+          }
+        } else if (entry.type === 'torch_stand') {
+          if (Math.random() < 0.42) {
+            this._spawnEmberSpark(entry.group.position.x, entry.group.position.y + 2.9, entry.group.position.z, 0.18, 0.85);
+          }
+        }
+      }
+    }
+
+    // Advance sparks with thermal curl & HDR color gradient (#FFF2A6 -> #FF881E -> #E04819)
+    for (let i = 0; i < this._emberCount; i++) {
+      if (this._emberLife[i] <= 0) {
+        this._emberSize[i] = 0;
+        continue;
+      }
+      this._emberLife[i] -= dt;
+      if (this._emberLife[i] <= 0) {
+        this._emberPos[i * 3 + 1] = -999;
+        this._emberSize[i] = 0;
+        continue;
+      }
+
+      const age = 1 - this._emberLife[i] / this._emberMaxLife[i];
+      const ph = this._emberPhase[i];
+      const curlX = Math.sin(tSec * 3.8 + ph + age * 5.0) * 0.55;
+      const curlZ = Math.cos(tSec * 3.2 + ph * 1.4 + age * 4.5) * 0.55;
+
+      this._emberPos[i * 3] += (this._emberVel[i * 3] + curlX) * dt;
+      this._emberPos[i * 3 + 1] += this._emberVel[i * 3 + 1] * dt;
+      this._emberPos[i * 3 + 2] += (this._emberVel[i * 3 + 2] + curlZ) * dt;
+
+      // HDR linear RGB boosted (>1.5) so selective UnrealBloomPass catches each spark softly
+      const fade = Math.max(0, 1 - age * age);
+      const boost = 2.35 * fade;
+      if (age < 0.35) {
+        const k = age / 0.35;
+        this._emberColor[i * 3] = lerp(1.0, 1.0, k) * boost;
+        this._emberColor[i * 3 + 1] = lerp(0.92, 0.42, k) * boost;
+        this._emberColor[i * 3 + 2] = lerp(0.42, 0.04, k) * boost;
+      } else {
+        const k = (age - 0.35) / 0.65;
+        this._emberColor[i * 3] = lerp(1.0, 0.85, k) * boost;
+        this._emberColor[i * 3 + 1] = lerp(0.42, 0.14, k) * boost;
+        this._emberColor[i * 3 + 2] = lerp(0.04, 0.02, k) * boost;
+      }
+      this._emberSize[i] = (0.2 + (1 - age) * 0.24) * fade;
+    }
+
+    this.emberPoints.geometry.attributes.position.needsUpdate = true;
+    this.emberPoints.geometry.attributes.aColor.needsUpdate = true;
+    this.emberPoints.geometry.attributes.aSize.needsUpdate = true;
   }
 
   _buildStarfield() {
@@ -259,17 +742,17 @@ class NightfallPCGame {
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
       const theta = Math.random() * Math.PI * 2;
-      const phi = Math.random() * Math.PI * 0.45;
-      const r = 210;
+      const phi = Math.random() * Math.PI * 0.44;
+      const r = 285;
       positions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
-      positions[i * 3 + 1] = r * Math.cos(phi) + 14;
+      positions[i * 3 + 1] = r * Math.cos(phi) + 18;
       positions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     this.starMaterial = new THREE.PointsMaterial({
-      color: 0xdceaff,
-      size: 1.6,
+      color: 0xe6eeff,
+      size: 1.5,
       transparent: true,
       opacity: 0,
       fog: false,
@@ -297,9 +780,9 @@ class NightfallPCGame {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     const mat = new THREE.LineBasicMaterial({
-      color: 0xb7d4e8,
+      color: 0xb7cce6,
       transparent: true,
-      opacity: 0.48,
+      opacity: 0.45,
       depthWrite: false,
     });
     this.rainLines = new THREE.LineSegments(geo, mat);
@@ -322,7 +805,7 @@ class NightfallPCGame {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     this.fireflyMat = new THREE.PointsMaterial({
-      color: 0xffe484,
+      color: new THREE.Color(0xffe896).multiplyScalar(1.5),
       size: 0.24,
       transparent: true,
       opacity: 0,
@@ -476,6 +959,7 @@ class NightfallPCGame {
     this.enemyEntries.clear();
     this.arrowMeshes.clear();
     this.fallingTrees = [];
+    this.landmarkLights = [];
   }
 
   _buildWorldFromInit(init) {
@@ -487,16 +971,28 @@ class NightfallPCGame {
     this.worldState.weather = init.weather || 'clear';
     this.landmarkProps = init.landmarkProps || [];
 
-    // 1. Landmark Props (Plane Wreck, Tents, Dark Cave Arch)
+    // 1. Landmark Props (Plane Wreck, Rustic Lean-To Shelters with Lanterns, Dark Cave Arch)
     for (const lm of this.landmarkProps) {
       const m = this.models.instantiate(lm.kind);
       m.position.set(lm.x, lm.y - 0.12, lm.z);
       m.rotation.y = lm.yaw || 0;
       this.worldGroup.add(m);
       if (lm.kind === 'cave_arch') {
-        const caveLight = new THREE.PointLight(0xff381c, 16, 18, 1.5);
+        const caveLight = new THREE.PointLight(0xff4a1f, 20, 20, 1.45);
         caveLight.position.set(lm.x, lm.y + 2.6, lm.z);
         this.worldGroup.add(caveLight);
+        this.landmarkLights.push({ light: caveLight, base: 20, seed: lm.x });
+      } else if (lm.kind === 'tent') {
+        // Warm glowing amber lantern sitting on the shelter's wooden side crate
+        const lanternLight = new THREE.PointLight(0xffa438, 24, 22, 1.38);
+        const yaw = lm.yaw || 0;
+        const lx = 1.32;
+        const lz = -0.68;
+        const rx = lx * Math.cos(yaw) + lz * Math.sin(yaw);
+        const rz = -lx * Math.sin(yaw) + lz * Math.cos(yaw);
+        lanternLight.position.set(lm.x + rx, lm.y + 0.9, lm.z + rz);
+        this.worldGroup.add(lanternLight);
+        this.landmarkLights.push({ light: lanternLight, base: 24, seed: lm.x + lm.z });
       }
     }
 
@@ -572,41 +1068,34 @@ class NightfallPCGame {
         const model = this.models.instantiate(s.type);
         group.add(model);
 
-        let flameOuter = null;
-        let flameInner = null;
+        let fireRig = null;
         let light = null;
+        let lightBase = 0;
         let gateDoor = null;
 
         if (s.type === 'campfire' || s.type === 'torch_stand') {
-          const fy = s.type === 'torch_stand' ? 2.86 : 0.72;
-          const sc = s.type === 'torch_stand' ? 0.68 : 1.0;
-          flameOuter = new THREE.Mesh(
-            new THREE.ConeGeometry(0.36 * sc, 1.05 * sc, 6),
-            new THREE.MeshBasicMaterial({ color: 0xff7518, transparent: true, opacity: 0.9 })
-          );
-          flameOuter.position.set(0, fy, 0);
-          group.add(flameOuter);
+          const fy = s.type === 'torch_stand' ? 2.66 : 0.24;
+          const sc = s.type === 'torch_stand' ? 0.62 : 1.05;
+          fireRig = createLayeredLowPolyFire(sc);
+          fireRig.position.set(0, fy, 0);
+          group.add(fireRig);
 
-          flameInner = new THREE.Mesh(
-            new THREE.ConeGeometry(0.18 * sc, 0.65 * sc, 5),
-            new THREE.MeshBasicMaterial({ color: 0xffe484 })
-          );
-          flameInner.position.set(0, fy - 0.12 * sc, 0);
-          group.add(flameInner);
-
-          if (activeLights < 8) {
-            light = new THREE.PointLight(0xff8a2b, s.type === 'campfire' ? 36 : 24, 30, 1.32);
-            light.position.set(0, fy + 0.55, 0);
+          if (activeLights < 10) {
+            lightBase = s.type === 'campfire' ? 56 : 34;
+            light = new THREE.PointLight(0xff8a26, lightBase, s.type === 'campfire' ? 34 : 26, 1.32);
+            light.position.set(0, fy + (s.type === 'campfire' ? 1.15 : 0.72), 0);
             group.add(light);
             activeLights++;
           }
         } else if (s.type === 'cabin') {
-          light = new THREE.PointLight(0xffb452, 18, 16, 1.4);
-          light.position.set(0.8, 2.0, -1.2);
+          lightBase = 28;
+          light = new THREE.PointLight(0xffa638, lightBase, 22, 1.36);
+          light.position.set(0.95, 2.05, -1.45);
           group.add(light);
         } else if (s.type === 'watchtower') {
-          light = new THREE.PointLight(0xffb85c, 22, 22, 1.4);
-          light.position.set(0, 5.5, -1.8);
+          lightBase = 32;
+          light = new THREE.PointLight(0xffaa40, lightBase, 26, 1.36);
+          light.position.set(0, 5.55, -1.85);
           group.add(light);
         } else if (s.type === 'gate') {
           model.traverse((obj) => {
@@ -617,7 +1106,7 @@ class NightfallPCGame {
         group.position.set(s.x, s.y, s.z);
         group.rotation.y = s.yaw || 0;
         this.worldGroup.add(group);
-        entry = { group, type: s.type, flameOuter, flameInner, light, gateDoor, data: s };
+        entry = { group, type: s.type, fireRig, light, lightBase, gateDoor, data: s };
         this.structureEntries.set(s.id, entry);
       } else {
         entry.data = s;
@@ -645,7 +1134,7 @@ class NightfallPCGame {
 
         const torchFlame = new THREE.Mesh(
           new THREE.ConeGeometry(0.11, 0.34, 5),
-          new THREE.MeshBasicMaterial({ color: 0xffa030 })
+          new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff9224).multiplyScalar(1.85) })
         );
         torchFlame.position.set(-0.42, 1.28, -0.45);
         torchFlame.visible = false;
@@ -1143,9 +1632,9 @@ class NightfallPCGame {
     this._lastFrameMs = nowMs;
     const tSec = nowMs * 0.001;
 
-    this._updateAtmosphereAndWeather(dt, tSec);
     this._updateEntities(dt, tSec);
     this._updateFallingTreesAndParticles(dt);
+    this._updateEmberSparks(dt, tSec);
 
     const me = this._getMyPlayer();
 
@@ -1159,16 +1648,26 @@ class NightfallPCGame {
         this._renderMinimap(me);
       }
     } else {
-      // Live scenic orbital preview camera behind the 1-Click Join Panel
-      const angle = tSec * 0.14;
-      const dist = 34;
-      this.camera.position.set(Math.cos(angle) * dist + 4, 15.5, Math.sin(angle) * dist - 4);
-      this.camera.lookAt(4, 1.5, -2);
+      // Live scenic preview sweeping past the glowing campfire toward the lake & snow-capped peaks
+      const sway = Math.sin(tSec * 0.16) * 0.52;
+      const baseAng = 2.24 + sway;
+      const dist = 16.5;
+      const cx = 6.4 + Math.cos(baseAng) * dist;
+      const cz = 4.6 + Math.sin(baseAng) * dist;
+      const groundY = getTerrainHeight(cx, cz);
+      this.camera.position.set(cx, Math.max(groundY + 3.6, 6.2), cz);
+      this.camera.lookAt(14.0, 2.8, -10.0);
       this.fpRig.rig.visible = false;
       this.fpTorchLight.intensity = 0;
     }
 
-    this.renderer.render(this.scene, this.camera);
+    this._updateAtmosphereAndWeather(dt, tSec);
+
+    if (this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   _updateAtmosphereAndWeather(dt, tSec) {
@@ -1176,97 +1675,298 @@ class NightfallPCGame {
     const isBlood = this.worldState.bloodMoon && this.worldState.phase === 'night';
     const weather = this.worldState.weather;
 
-    const skyDay = new THREE.Color(weather === 'storm' ? 0x45535c : weather === 'rain' ? 0x627782 : 0x84b3c9);
-    const skyDusk = new THREE.Color(0xc2633d);
-    const skyNight = new THREE.Color(isBlood ? 0x26080b : 0x060c16);
-    const skyDawn = new THREE.Color(0xd48e68);
+    // Stylized Firewatch Dusk Palette States (exact reference hexes anchored in Dusk,
+    // golden-dusk late afternoon on Day so opening look immediately matches the aesthetic)
+    const P_DAY = {
+      zenith: weather === 'storm' ? 0x263052 : weather === 'rain' ? 0x2f3b64 : 0x354072,
+      mid: weather === 'storm' ? 0x4b4e6e : weather === 'rain' ? 0x5c5b82 : 0x6a6390,
+      horizon: weather === 'storm' ? 0x8e7278 : weather === 'rain' ? 0xc2867c : 0xf59472,
+      fog: weather === 'storm' ? 0x45556e : weather === 'fog' ? 0x7388a6 : 0x61799b,
+      hemiSky: weather === 'storm' ? 0x586694 : 0x7482c2,
+      hemiGround: 0x2a332b,
+      sun: weather === 'storm' ? 0xc99c8c : 0xffa170,
+      shadowFill: 0x5867a8,
+      cloud: weather === 'storm' ? 0x786f86 : 0xf7a28a,
+      cloudShadow: 0x8d6c90,
+      waterBase: 0x3a5678,
+      waterDeep: 0x273e5c,
+      sunInt: weather === 'storm' ? 0.88 : weather === 'rain' ? 1.18 : 1.56,
+      hemiInt: weather === 'storm' ? 0.92 : 1.38,
+      fillInt: 0.5,
+      backFillInt: weather === 'storm' ? 0.34 : 0.56,
+      fogDens: weather === 'fog' ? 0.017 : weather === 'storm' ? 0.013 : weather === 'rain' ? 0.01 : 0.0074,
+      horizonGlow: weather === 'storm' ? 0.14 : 0.38,
+      cloudOp: weather === 'storm' ? 0.55 : 0.88,
+      bloomStr: 0.38,
+      mtnLight: 1.05,
+    };
 
-    const fogDay = new THREE.Color(weather === 'storm' ? 0x3b4850 : weather === 'fog' ? 0x99aeb5 : 0x7aa4b5);
-    const fogDusk = new THREE.Color(0x784032);
-    const fogNight = new THREE.Color(isBlood ? 0x2a090c : 0x050a12);
-    const fogDawn = new THREE.Color(0x986f60);
+    // Exact Dusk Palette from visual specification:
+    // Sky: #323C6B -> #665E8A -> #F48C6A | Fog: #5E7596 | Hemi: #6E7BB8 / #2A332B | Sun: #FF9B6A
+    const P_DUSK = {
+      zenith: 0x323c6b,
+      mid: 0x665e8a,
+      horizon: 0xf48c6a,
+      fog: 0x5e7596,
+      hemiSky: 0x6e7bb8,
+      hemiGround: 0x2a332b,
+      sun: 0xff9b6a,
+      shadowFill: 0x5666a8,
+      cloud: 0xf69a82,
+      cloudShadow: 0x91698b,
+      waterBase: 0x365274,
+      waterDeep: 0x253b59,
+      sunInt: weather === 'storm' ? 0.85 : 1.46,
+      hemiInt: 1.34,
+      fillInt: 0.52,
+      backFillInt: 0.58,
+      fogDens: weather === 'fog' ? 0.018 : weather === 'storm' ? 0.014 : 0.0082,
+      horizonGlow: 0.44,
+      cloudOp: 0.92,
+      bloomStr: 0.42,
+      mtnLight: 1.0,
+    };
 
-    const skyCol = new THREE.Color();
-    const fogCol = new THREE.Color();
-    let sunIntensity = weather === 'storm' ? 0.65 : weather === 'rain' ? 0.95 : 1.55;
-    let hemiIntensity = weather === 'storm' ? 0.45 : 0.88;
-    let baseFog = weather === 'fog' ? 0.032 : weather === 'storm' ? 0.024 : weather === 'rain' ? 0.018 : 0.011;
+    const P_NIGHT = isBlood
+      ? {
+          zenith: 0x240b18,
+          mid: 0x541b2c,
+          horizon: 0xb8382c,
+          fog: 0x4a1d28,
+          hemiSky: 0x8c3c4c,
+          hemiGround: 0x28181a,
+          sun: 0xe64d3b,
+          shadowFill: 0x582538,
+          cloud: 0xb54438,
+          cloudShadow: 0x581d2a,
+          waterBase: 0x441c27,
+          waterDeep: 0x291018,
+          sunInt: 0.78,
+          hemiInt: 0.78,
+          fillInt: 0.4,
+          backFillInt: 0.36,
+          fogDens: Math.max(0.0115, weather === 'fog' ? 0.019 : 0.0115),
+          horizonGlow: 0.32,
+          cloudOp: 0.65,
+          bloomStr: 0.46,
+          mtnLight: 0.72,
+        }
+      : {
+          zenith: 0x131a36,
+          mid: 0x242f57,
+          horizon: 0x42517d,
+          fog: 0x273554,
+          hemiSky: 0x586bad,
+          hemiGround: 0x1e2827,
+          sun: 0x94ade4,
+          shadowFill: 0x3f4f8c,
+          cloud: 0x4e5f8c,
+          cloudShadow: 0x2b365c,
+          waterBase: 0x213350,
+          waterDeep: 0x152238,
+          sunInt: 0.62,
+          hemiInt: 0.74,
+          fillInt: 0.38,
+          backFillInt: 0.34,
+          fogDens: Math.max(0.011, weather === 'fog' ? 0.019 : 0.011),
+          horizonGlow: 0.14,
+          cloudOp: 0.48,
+          bloomStr: 0.44,
+          mtnLight: 0.62,
+        };
+
+    const P_DAWN = {
+      zenith: 0x343e70,
+      mid: 0x73638f,
+      horizon: 0xf79f78,
+      fog: 0x677c9e,
+      hemiSky: 0x7682be,
+      hemiGround: 0x2a332b,
+      sun: 0xffa675,
+      shadowFill: 0x5868a8,
+      cloud: 0xf8aa8e,
+      cloudShadow: 0x987292,
+      waterBase: 0x3a5678,
+      waterDeep: 0x283f5e,
+      sunInt: 1.42,
+      hemiInt: 1.3,
+      fillInt: 0.5,
+      backFillInt: 0.54,
+      fogDens: weather === 'fog' ? 0.018 : 0.008,
+      horizonGlow: 0.42,
+      cloudOp: 0.88,
+      bloomStr: 0.4,
+      mtnLight: 0.98,
+    };
+
+    const blendPresets = (a, b, t) => {
+      this._colZenith.setHex(a.zenith).lerp(new THREE.Color(b.zenith), t);
+      this._colMid.setHex(a.mid).lerp(new THREE.Color(b.mid), t);
+      this._colHorizon.setHex(a.horizon).lerp(new THREE.Color(b.horizon), t);
+      this._colFog.setHex(a.fog).lerp(new THREE.Color(b.fog), t);
+      this._colHemiSky.setHex(a.hemiSky).lerp(new THREE.Color(b.hemiSky), t);
+      this._colHemiGround.setHex(a.hemiGround).lerp(new THREE.Color(b.hemiGround), t);
+      this._colSun.setHex(a.sun).lerp(new THREE.Color(b.sun), t);
+      this._colShadowFill.setHex(a.shadowFill).lerp(new THREE.Color(b.shadowFill), t);
+      this._colCloud.setHex(a.cloud).lerp(new THREE.Color(b.cloud), t);
+      this._colCloudShadow.setHex(a.cloudShadow).lerp(new THREE.Color(b.cloudShadow), t);
+      this._colWaterBase.setHex(a.waterBase).lerp(new THREE.Color(b.waterBase), t);
+      this._colWaterDeep.setHex(a.waterDeep).lerp(new THREE.Color(b.waterDeep), t);
+      return {
+        sunInt: lerp(a.sunInt, b.sunInt, t),
+        hemiInt: lerp(a.hemiInt, b.hemiInt, t),
+        fillInt: lerp(a.fillInt, b.fillInt, t),
+        backFillInt: lerp(a.backFillInt, b.backFillInt, t),
+        fogDens: lerp(a.fogDens, b.fogDens, t),
+        horizonGlow: lerp(a.horizonGlow, b.horizonGlow, t),
+        cloudOp: lerp(a.cloudOp, b.cloudOp, t),
+        bloomStr: lerp(a.bloomStr, b.bloomStr, t),
+        mtnLight: lerp(a.mtnLight, b.mtnLight, t),
+      };
+    };
+
+    let state;
     let starOpacity = 0;
 
     if (dayT < 0.44) {
-      skyCol.copy(skyDay);
-      fogCol.copy(fogDay);
+      const k = Math.max(0, (dayT - 0.24) / 0.2);
+      state = blendPresets(P_DAY, P_DUSK, k * 0.45);
+      starOpacity = 0.08 * k;
     } else if (dayT < 0.60) {
       const k = (dayT - 0.44) / 0.16;
-      if (k < 0.5) {
-        skyCol.copy(skyDay).lerp(skyDusk, k * 2);
-        fogCol.copy(fogDay).lerp(fogDusk, k * 2);
+      if (k < 0.6) {
+        state = blendPresets(P_DAY, P_DUSK, Math.min(1, 0.45 + (k / 0.6) * 0.55));
+        starOpacity = lerp(0.08, 0.28, k / 0.6);
       } else {
-        skyCol.copy(skyDusk).lerp(skyNight, (k - 0.5) * 2);
-        fogCol.copy(fogDusk).lerp(fogNight, (k - 0.5) * 2);
+        const nk = (k - 0.6) / 0.4;
+        state = blendPresets(P_DUSK, P_NIGHT, nk);
+        starOpacity = lerp(0.28, weather === 'clear' ? 0.92 : 0.2, nk);
       }
-      sunIntensity = lerp(sunIntensity, isBlood ? 0.42 : 0.28, k);
-      hemiIntensity = lerp(hemiIntensity, 0.22, k);
-      baseFog = lerp(baseFog, Math.max(baseFog, 0.028), k);
-      starOpacity = Math.max(0, (k - 0.45) * 1.8) * (weather === 'clear' ? 1 : 0.25);
     } else if (dayT < 0.88) {
-      skyCol.copy(skyNight);
-      fogCol.copy(fogNight);
-      sunIntensity = isBlood ? 0.45 : 0.28;
-      hemiIntensity = isBlood ? 0.24 : 0.2;
-      baseFog = Math.max(baseFog, isBlood ? 0.026 : 0.03);
-      starOpacity = weather === 'clear' ? 0.92 : 0.18;
+      state = blendPresets(P_NIGHT, P_NIGHT, 0);
+      starOpacity = weather === 'clear' ? 0.92 : 0.2;
     } else {
       const k = (dayT - 0.88) / 0.12;
-      if (k < 0.5) {
-        skyCol.copy(skyNight).lerp(skyDawn, k * 2);
-        fogCol.copy(fogNight).lerp(fogDawn, k * 2);
+      if (k < 0.55) {
+        state = blendPresets(P_NIGHT, P_DAWN, k / 0.55);
+        starOpacity = lerp(0.9, 0.15, k / 0.55);
       } else {
-        skyCol.copy(skyDawn).lerp(skyDay, (k - 0.5) * 2);
-        fogCol.copy(fogDawn).lerp(fogDay, (k - 0.5) * 2);
+        state = blendPresets(P_DAWN, P_DAY, (k - 0.55) / 0.45);
+        starOpacity = lerp(0.15, 0.0, (k - 0.55) / 0.45);
       }
-      sunIntensity = lerp(0.28, sunIntensity, k);
-      hemiIntensity = lerp(0.2, hemiIntensity, k);
-      baseFog = lerp(0.03, baseFog, k);
-      starOpacity = Math.max(0, 0.9 * (1 - k * 1.9));
     }
 
     // Lightning flash spike during thunderstorms
     if (this._lightningFlash > 0) {
       this._lightningFlash = Math.max(0, this._lightningFlash - dt * 3.8);
-      skyCol.lerp(new THREE.Color(0xcfe4ff), this._lightningFlash * 0.75);
-      sunIntensity += this._lightningFlash * 2.8;
+      this._colHorizon.lerp(this._colFlash, this._lightningFlash * 0.65);
+      this._colFog.lerp(this._colFlash, this._lightningFlash * 0.55);
+      state.sunInt += this._lightningFlash * 2.4;
     }
 
-    this.scene.background.copy(skyCol);
-    this.scene.fog.color.copy(fogCol);
-    this.scene.fog.density = baseFog;
+    // Apply Scene Fog & Background
+    this.scene.background.copy(this._colFog);
+    this.scene.fog.color.copy(this._colFog);
+    this.scene.fog.density = state.fogDens;
 
-    // Celestial Sun / Moon / Blood Moon Orb
-    const angle = dayT * Math.PI * 2;
+    // Horizon-angled warm evening light sweeping across the Northeast alpine lake massif
     const isNightPhase = dayT >= 0.58 && dayT <= 0.92;
-    const orbAngle = isNightPhase ? angle + Math.PI : angle;
-    const ox = Math.cos(orbAngle) * 105;
-    const oy = Math.max(18, Math.sin(orbAngle) * 90 + 30);
-    const oz = Math.sin(orbAngle * 0.5) * 44;
+    const sunAzimuth = isNightPhase ? -0.62 + (dayT - 0.58) * 1.4 : -0.78 - dayT * 0.34;
+    const sunElev = isNightPhase ? 0.44 : dayT >= 0.44 && dayT < 0.6 ? 0.24 : 0.33;
+    const dirX = Math.cos(sunAzimuth) * Math.cos(sunElev);
+    const dirY = Math.sin(sunElev);
+    const dirZ = Math.sin(sunAzimuth) * Math.cos(sunElev);
 
-    this.sunLight.position.set(ox, oy, oz);
-    this.sunLight.intensity = sunIntensity;
-    this.sunLight.color.setHex(
-      isBlood ? 0xe63946 : isNightPhase ? 0x7da4db : dayT > 0.44 && dayT < 0.60 ? 0xff9f5c : 0xfff1d6
-    );
-    this.hemiLight.intensity = hemiIntensity;
+    // Anchor soft 1024x1024 shadow frustum around camera so foreground camp & trees stay crisp
+    const focusX = Math.round(this.camera.position.x / 2) * 2;
+    const focusZ = Math.round(this.camera.position.z / 2) * 2;
+    this.sunLight.target.position.set(focusX, 0, focusZ);
+    this.sunLight.position.set(focusX + dirX * 115, dirY * 115, focusZ + dirZ * 115);
+    this.sunLight.color.copy(this._colSun);
+    this.sunLight.intensity = state.sunInt;
+
+    // Warm-Cold Contrast Hemisphere, Non-Black Bluish-Violet Shadow Fill & Opposite Cool Rim Fill
+    this.hemiLight.color.copy(this._colHemiSky);
+    this.hemiLight.groundColor.copy(this._colHemiGround);
+    this.hemiLight.intensity = state.hemiInt;
+    this.ambientNight.color.copy(this._colShadowFill);
+    this.ambientNight.intensity = state.fillInt;
+    if (this.coolFillLight) {
+      this.coolFillLight.position.set(focusX - dirX * 95, 42, focusZ - dirZ * 95);
+      this.coolFillLight.color.copy(this._colHemiSky);
+      this.coolFillLight.intensity = state.backFillInt;
+    }
     this.starMaterial.opacity = starOpacity;
 
-    this.celestialOrb.position.set(ox * 1.45, oy * 1.45, oz * 1.45);
-    this.celestialOrb.material.color.setHex(isBlood ? 0xe02424 : isNightPhase ? 0xdbeafe : 0xffdf96);
+    // Keep Sky Dome & Celestial Orb infinitely anchored around camera
+    if (this.skyDome) {
+      this.skyDome.position.copy(this.camera.position);
+      this.skyUniforms.uZenith.value.copy(this._colZenith);
+      this.skyUniforms.uMid.value.copy(this._colMid);
+      this.skyUniforms.uHorizon.value.copy(this._colHorizon);
+      this.skyUniforms.uCloudColor.value.copy(this._colCloud);
+      this.skyUniforms.uCloudShadow.value.copy(this._colCloudShadow);
+      this.skyUniforms.uSunDir.value.set(dirX, dirY, dirZ).normalize();
+      this.skyUniforms.uHorizonGlow.value = state.horizonGlow;
+      this.skyUniforms.uCloudOpacity.value = state.cloudOp;
+      this.skyUniforms.uTime.value = tSec;
+    }
 
-    // Subtle shimmer on forest lake & creek water surface
-    this.waterMesh.position.y = WATER_LEVEL + Math.sin(tSec * 1.4) * 0.035;
-    this.waterMaterial.color.setHex(isBlood ? 0x3b1216 : isNightPhase ? 0x0b1f2a : 0x1e5c6e);
+    // Position Celestial Orb softly above horizon (subtle during dusk so mountain peaks dominate)
+    this.celestialOrb.position.set(
+      this.camera.position.x + dirX * 265,
+      this.camera.position.y + Math.max(dirY * 265, 22),
+      this.camera.position.z + dirZ * 265
+    );
+    this.celestialOrb.visible = isNightPhase || isBlood;
+    this.celestialOrb.material.color
+      .setHex(isBlood ? 0xff3b2f : 0xe4ecff)
+      .multiplyScalar(isBlood ? 1.85 : 1.45);
 
-    // Nighttime fireflies glow
-    this.fireflyMat.opacity = isNightPhase && weather !== 'storm' ? 0.55 + Math.sin(tSec * 3.2) * 0.25 : 0;
+    // Sync Calm Reflective Dusk Water Uniforms
+    if (this.waterUniforms) {
+      this.waterUniforms.uTime.value = tSec;
+      this.waterUniforms.uBaseColor.value.copy(this._colWaterBase);
+      this.waterUniforms.uDeepColor.value.copy(this._colWaterDeep);
+      this.waterUniforms.uSkyHorizon.value.copy(this._colHorizon);
+      this.waterUniforms.uSkyMid.value.copy(this._colMid);
+      this.waterUniforms.uSkyZenith.value.copy(this._colZenith);
+      this.waterUniforms.uSunDir.value.set(dirX, dirY, dirZ).normalize();
+      this.waterUniforms.uFogColor.value.copy(this._colFog);
+      this.waterUniforms.uFogDensity.value = state.fogDens;
+      this.waterUniforms.uSunSpecStrength.value = isNightPhase ? 0.28 : 0.56;
+    }
+
+    // Sync Snow-Capped Alpine Mountain Shader Uniforms (height-graduated blue-grey mist)
+    if (this.vista?.mtnUniforms) {
+      const mu = this.vista.mtnUniforms;
+      mu.uSunDir.value.set(dirX, Math.max(0.24, dirY), dirZ).normalize();
+      mu.uSunColor.value.copy(this._colSun);
+      mu.uAmbientSky.value.copy(this._colHemiSky);
+      mu.uShadowTint.value.copy(this._colShadowFill);
+      mu.uFogColor.value.copy(this._colFog);
+      mu.uFogStrength.value = weather === 'fog' ? 0.76 : weather === 'storm' ? 0.68 : 0.5;
+      mu.uLightScale.value = state.mtnLight;
+    }
+
+    // Sync Valley Height-Fog Mist Ribbons with Live Blue-Grey Fog Color
+    if (this.vista?.mistMaterials) {
+      for (const mat of this.vista.mistMaterials) {
+        mat.uniforms.uColor.value.copy(this._colFog).lerp(this._colMid, 0.14);
+        mat.uniforms.uTime.value = tSec;
+      }
+    }
+
+    // Subtle selective Bloom tuning per lighting phase
+    if (this.bloomPass) {
+      this.bloomPass.strength = state.bloomStr;
+    }
+
+    // Nighttime & dusk fireflies
+    this.fireflyMat.opacity =
+      weather !== 'storm' && (isNightPhase || (dayT >= 0.46 && dayT < 0.6))
+        ? (isNightPhase ? 0.62 : 0.32) + Math.sin(tSec * 3.2) * 0.2
+        : 0;
 
     // 3D Falling Rain Streaks anchored around the player camera
     const raining = weather === 'rain' || weather === 'storm';
@@ -1290,17 +1990,30 @@ class NightfallPCGame {
   _updateEntities(dt, tSec) {
     const smooth = Math.min(1, dt * 14);
 
-    // Campfire / Torch Stand flames & Gate swing animation
+    // Organic flickering on landmark lanterns (shelters & cave totems)
+    for (const item of this.landmarkLights) {
+      const fl = 0.9 + Math.sin(tSec * 8.5 + item.seed) * 0.07 + Math.cos(tSec * 14.3 + item.seed) * 0.04;
+      item.light.intensity = item.base * fl;
+    }
+
+    // Multi-layered Campfire / Torch flames, Warm PointLights (#FF7A24 -> #FFB042) & Gate swing
     for (const entry of this.structureEntries.values()) {
+      const seed = entry.group.position.x * 0.73 + entry.group.position.z * 0.41;
       if (entry.type === 'campfire' || entry.type === 'torch_stand') {
-        const fl = 0.86 + Math.sin(tSec * 16 + entry.group.position.x) * 0.14 + Math.cos(tSec * 23) * 0.08;
-        if (entry.flameOuter) {
-          entry.flameOuter.scale.set(0.92 + fl * 0.16, 0.84 + fl * 0.34, 0.92 + fl * 0.16);
-          entry.flameOuter.rotation.y = tSec * 2.5;
+        if (entry.fireRig?.userData?.update) {
+          entry.fireRig.userData.update(tSec, seed);
         }
         if (entry.light) {
-          entry.light.intensity = (entry.type === 'campfire' ? 34 : 22) * fl;
+          const waveA = Math.sin(tSec * 11.4 + seed * 3.0);
+          const waveB = Math.cos(tSec * 19.2 + seed * 5.1);
+          const fl = 0.88 + waveA * 0.1 + waveB * 0.06;
+          entry.light.intensity = (entry.lightBase || 50) * fl;
+          // Shift warm firelight organically between deep orange (#FF7A24) and golden amber (#FFB042)
+          entry.light.color.copy(this._colFireWarmA).lerp(this._colFireWarmB, 0.45 + waveA * 0.35);
         }
+      } else if ((entry.type === 'cabin' || entry.type === 'watchtower') && entry.light) {
+        const fl = 0.92 + Math.sin(tSec * 6.8 + seed) * 0.06 + Math.cos(tSec * 13.1 + seed) * 0.03;
+        entry.light.intensity = (entry.lightBase || 28) * fl;
       }
       if (entry.type === 'gate' && entry.gateDoor) {
         const targetY = entry.data.isOpen ? -2.1 : 0;
@@ -1323,7 +2036,7 @@ class NightfallPCGame {
       entry.avatar.visible = !isSelf;
       const torchLit = Boolean(d.torchOn && d.status === 'alive');
       entry.torchFlame.visible = !isSelf && torchLit;
-      entry.torchLight.intensity = !isSelf && torchLit ? 18 : 0;
+      entry.torchLight.intensity = !isSelf && torchLit ? 22 : 0;
 
       if (!isSelf) {
         if (d.status === 'downed') {
@@ -1463,22 +2176,22 @@ class NightfallPCGame {
         this.fpRig.bowString.position.z = 0.09 + pull * 0.16;
       }
 
-      // Handheld Torch (visible on left when torchOn OR in right/left when torch weapon active)
+      // Handheld Torch with animated 3-layer low-poly flames
       const torchLit = Boolean(me.torchOn || w === 'torch');
       this.fpRig.torchGroup.visible = torchLit;
       if (torchLit) {
-        const fl = 0.85 + Math.sin(tSec * 22 + me.x) * 0.16;
+        const fl = 0.88 + Math.sin(tSec * 16 + me.x) * 0.1 + Math.cos(tSec * 23) * 0.05;
         const sideX = w === 'torch' ? 0.34 - swing * 0.14 : -0.37;
         this.fpRig.torchGroup.position.set(sideX - swayX, -0.42 - swayY, -0.55 - (w === 'torch' ? swing * 0.18 : 0));
         this.fpRig.torchGroup.rotation.set(0.14 - (w === 'torch' ? swing * 0.9 : 0), w === 'torch' ? -0.18 : 0.2, w === 'torch' ? 0.14 : -0.16);
-        this.fpRig.outerFlame.scale.set(fl, 0.86 + fl * 0.32, fl);
-        this.fpRig.innerFlame.scale.setScalar(0.9 + fl * 0.16);
-        this.fpTorchLight.intensity = 28 * fl;
+        this.fpRig.torchFire?.userData?.update?.(tSec, 1.7);
+        this.fpTorchLight.intensity = 34 * fl;
+        this.fpTorchLight.color.copy(this._colFireWarmA).lerp(this._colFireWarmB, 0.45 + Math.sin(tSec * 13) * 0.3);
       } else {
         this.fpTorchLight.intensity = 0;
       }
     } else {
-      this.fpTorchLight.intensity = me.torchOn ? 24 : 0;
+      this.fpTorchLight.intensity = me.torchOn ? 28 : 0;
     }
 
     // Subtle frost vignette when cold

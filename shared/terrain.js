@@ -110,61 +110,150 @@ export function getTerrainSlope(x, z) {
   return 1 - Math.max(0, Math.min(1, n.y));
 }
 
+function srgbToLinear(c) {
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function hexToLin(hex) {
+  return [
+    srgbToLinear(((hex >> 16) & 0xff) / 255),
+    srgbToLinear(((hex >> 8) & 0xff) / 255),
+    srgbToLinear((hex & 0xff) / 255),
+  ];
+}
+
+function distToSegment(px, pz, ax, az, bx, bz) {
+  const vx = bx - ax;
+  const vz = bz - az;
+  const lenSq = vx * vx + vz * vz;
+  if (lenSq < 1e-6) return Math.hypot(px - ax, pz - az);
+  const t = clamp01(((px - ax) * vx + (pz - az) * vz) / lenSq);
+  return Math.hypot(px - (ax + vx * t), pz - (az + vz * t));
+}
+
+// Winding dirt forest trails connecting camp clearing, lake shore & all landmarks (visual-only)
+const FOREST_TRAIL_CHAINS = [
+  // Starter Camp -> Crash Site -> Lake Overlook Shore
+  [[6.4, 4.6], [3.5, 0.5], [1.5, -5.5], [8.5, -10.5], [16.5, -14.8]],
+  // Starter Camp -> Abandoned Camp (west-southwest curving trail)
+  [[6.4, 4.6], [-3.0, 9.5], [-14.0, 12.5], [-26.5, 19.0], [-38.0, 24.0]],
+  // Crash Site -> Old Watchtower (northwest ridge trail)
+  [[0.0, -4.0], [-10.5, -13.0], [-19.5, -24.5], [-28.5, -31.5], [-34.0, -38.0]],
+  // Starter Camp -> Dark Cave (southeast creek crossing trail)
+  [[6.4, 4.6], [14.5, 12.0], [26.5, 18.5], [37.5, 25.5], [48.0, 32.0]],
+];
+
 /**
- * Rich biome vertex colors: mossy forest floor, sunlit meadow patches,
- * pebbled lake/stream shorelines, scorched crash furrow, granite crags & alpine peaks.
+ * Pure visual helper returning shortest distance (meters) from (x, z) to the
+ * winding matte earth-brown forest trails.
+ */
+export function getTrailDistance(x, z) {
+  // Organic meander wobble so dirt paths feel natural, never ruler-straight
+  const wx = x + Math.sin(z * 0.14) * 1.15;
+  const wz = z + Math.cos(x * 0.13) * 1.15;
+  let best = 999;
+  for (const chain of FOREST_TRAIL_CHAINS) {
+    for (let i = 0; i < chain.length - 1; i++) {
+      const d = distToSegment(wx, wz, chain[i][0], chain[i][1], chain[i + 1][0], chain[i + 1][1]);
+      if (d < best) best = d;
+    }
+  }
+  return best;
+}
+
+const C_PINE_DARK = hexToLin(0x243d30);
+const C_PINE_MID = hexToLin(0x2f4b35);
+const C_PINE_LIGHT = hexToLin(0x3b5738);
+const C_EARTH_TRAIL = hexToLin(0x7d5b47);
+const C_EARTH_EDGE = hexToLin(0x664b3b);
+const C_SLATE_ROCK = hexToLin(0x5a5f72);
+const C_SHORE_WET = hexToLin(0x5d5752);
+const C_LAKEBED = hexToLin(0x2b3e54);
+const C_ALPINE_SNOW = hexToLin(0xdbe3f5);
+
+/**
+ * Stylized flat-shaded dusk biome vertex colors:
+ * - Muted cool pine greens (#243D30 -> #3B5738) across woodland floor
+ * - Warm matte earth brown (#7D5B47) for camp clearings & winding dirt trails
+ * - Cool slate grey (#5A5F72) for rocky slopes & ridges
+ * - Crisp snow caps on outer rim peaks
  */
 export function getTerrainColor(x, z, height = getTerrainHeight(x, z)) {
   const slope = getTerrainSlope(x, z);
 
-  // Rich Pacific Northwest pine-needle & moss base
-  const patchA = 0.5 + 0.5 * Math.sin(x * 0.065 + 0.9) * Math.cos(z * 0.058 - 0.4);
-  const patchB = 0.5 + 0.5 * Math.sin((x - z) * 0.11);
-  let cr = 0.12 + patchA * 0.05 + patchB * 0.025;
-  let cg = 0.21 + patchA * 0.075 + patchB * 0.03;
-  let cb = 0.10 + patchA * 0.02;
+  // Clean low-frequency muted cool pine-green forest floor (#243D30 -> #3B5738)
+  const patchA = 0.5 + 0.5 * Math.sin(x * 0.055 + 0.9) * Math.cos(z * 0.05 - 0.4);
+  const patchB = 0.5 + 0.5 * Math.sin((x - z) * 0.09);
+  const greenMix = clamp01(patchA * 0.68 + patchB * 0.32);
 
-  // Darker loamy pine needles deeper in the woods
-  const crashDist = Math.hypot(x, z + 4);
-  const clearing = 1 - smoothstep(8, 26, crashDist);
-  cr += clearing * 0.05;
-  cg += clearing * 0.06;
-  cb += clearing * 0.02;
+  let cr = greenMix < 0.5
+    ? lerp(C_PINE_DARK[0], C_PINE_MID[0], greenMix * 2)
+    : lerp(C_PINE_MID[0], C_PINE_LIGHT[0], (greenMix - 0.5) * 2);
+  let cg = greenMix < 0.5
+    ? lerp(C_PINE_DARK[1], C_PINE_MID[1], greenMix * 2)
+    : lerp(C_PINE_MID[1], C_PINE_LIGHT[1], (greenMix - 0.5) * 2);
+  let cb = greenMix < 0.5
+    ? lerp(C_PINE_DARK[2], C_PINE_MID[2], greenMix * 2)
+    : lerp(C_PINE_MID[2], C_PINE_LIGHT[2], (greenMix - 0.5) * 2);
 
-  // Scorched impact earth directly around the plane wreck
-  const scorch = 1 - smoothstep(3.5, 11, crashDist);
-  cr = lerp(cr, 0.18, scorch * 0.55);
-  cg = lerp(cg, 0.15, scorch * 0.65);
-  cb = lerp(cb, 0.12, scorch * 0.55);
+  // Warm matte earth brown (#7D5B47) around starter campfire clearing, abandoned camp & trails
+  const fireDist = Math.hypot(x - 6.4, z - 4.6);
+  const crashDist = Math.hypot(x - LANDMARKS[0].x, z - LANDMARKS[0].z);
+  const campDist = Math.hypot(x - LANDMARKS[1].x, z - LANDMARKS[1].z);
+  const towerDist = Math.hypot(x - LANDMARKS[3].x, z - LANDMARKS[3].z);
 
-  // Wet sandy/pebble shoreline near water level
-  if (height < WATER_LEVEL + 0.85) {
-    const shore = 1 - smoothstep(WATER_LEVEL - 0.5, WATER_LEVEL + 0.85, height);
-    cr = lerp(cr, 0.27, shore * 0.72);
-    cg = lerp(cg, 0.25, shore * 0.65);
-    cb = lerp(cb, 0.19, shore * 0.55);
+  const campPatch = Math.max(
+    1 - smoothstep(4.2, 10.5, fireDist),
+    (1 - smoothstep(4.5, 11.5, crashDist)) * 0.72,
+    (1 - smoothstep(4.0, 9.8, campDist)) * 0.9,
+    (1 - smoothstep(3.0, 7.5, towerDist)) * 0.65
+  );
+
+  const trailDist = getTrailDistance(x, z);
+  const trailCore = 1 - smoothstep(1.15, 2.55, trailDist);
+  const trailRim = 1 - smoothstep(2.0, 3.6, trailDist);
+
+  // Apply subtle earth-edge transition then rich matte earth brown core
+  if (trailRim > 0.001 && height > WATER_LEVEL + 0.15) {
+    cr = lerp(cr, C_EARTH_EDGE[0], trailRim * 0.55);
+    cg = lerp(cg, C_EARTH_EDGE[1], trailRim * 0.55);
+    cb = lerp(cb, C_EARTH_EDGE[2], trailRim * 0.55);
+  }
+  const earthMask = clamp01(Math.max(campPatch, trailCore));
+  if (earthMask > 0.001 && height > WATER_LEVEL + 0.12) {
+    cr = lerp(cr, C_EARTH_TRAIL[0], earthMask * 0.92);
+    cg = lerp(cg, C_EARTH_TRAIL[1], earthMask * 0.92);
+    cb = lerp(cb, C_EARTH_TRAIL[2], earthMask * 0.92);
   }
 
-  // Deep lakebed silt underwater
-  if (height < WATER_LEVEL - 0.4) {
-    const deep = clamp01((WATER_LEVEL - 0.4 - height) / 1.8);
-    cr = lerp(cr, 0.08, deep * 0.8);
-    cg = lerp(cg, 0.13, deep * 0.8);
-    cb = lerp(cb, 0.14, deep * 0.8);
+  // Cool muted slate-brown pebble shoreline near water level
+  if (height < WATER_LEVEL + 0.95) {
+    const shore = 1 - smoothstep(WATER_LEVEL - 0.4, WATER_LEVEL + 0.95, height);
+    cr = lerp(cr, C_SHORE_WET[0], shore * 0.78);
+    cg = lerp(cg, C_SHORE_WET[1], shore * 0.78);
+    cb = lerp(cb, C_SHORE_WET[2], shore * 0.78);
   }
 
-  // Slate granite cliff faces on steep slopes and high ridges
-  const rockFactor = clamp01(slope * 3.0 + smoothstep(5.5, 13.0, height) * 0.85);
-  cr = lerp(cr, 0.28, rockFactor);
-  cg = lerp(cg, 0.29, rockFactor);
-  cb = lerp(cb, 0.28, rockFactor);
+  // Cool blue-slate lakebed underwater
+  if (height < WATER_LEVEL - 0.35) {
+    const deep = clamp01((WATER_LEVEL - 0.35 - height) / 1.8);
+    cr = lerp(cr, C_LAKEBED[0], deep * 0.85);
+    cg = lerp(cg, C_LAKEBED[1], deep * 0.85);
+    cb = lerp(cb, C_LAKEBED[2], deep * 0.85);
+  }
 
-  // Alpine snow dusting on outer peaks
-  if (height > 13.5) {
-    const snow = clamp01((height - 13.5) / 8.0);
-    cr = lerp(cr, 0.74, snow * 0.78);
-    cg = lerp(cg, 0.78, snow * 0.78);
-    cb = lerp(cb, 0.81, snow * 0.78);
+  // Cool slate-grey rock (#5A5F72) on steep hillsides, cave cliff & high ridges
+  const rockFactor = clamp01(slope * 3.1 + smoothstep(5.4, 12.2, height) * 0.9);
+  cr = lerp(cr, C_SLATE_ROCK[0], rockFactor);
+  cg = lerp(cg, C_SLATE_ROCK[1], rockFactor);
+  cb = lerp(cb, C_SLATE_ROCK[2], rockFactor);
+
+  // Crisp alpine snow dusting on outer valley rim peaks
+  if (height > 12.5) {
+    const snow = clamp01((height - 12.5) / 7.2);
+    cr = lerp(cr, C_ALPINE_SNOW[0], snow * 0.88);
+    cg = lerp(cg, C_ALPINE_SNOW[1], snow * 0.88);
+    cb = lerp(cb, C_ALPINE_SNOW[2], snow * 0.88);
   }
 
   return { r: cr, g: cg, b: cb };
