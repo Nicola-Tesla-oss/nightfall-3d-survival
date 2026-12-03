@@ -114,8 +114,12 @@ class NightfallControllerApp {
           }
           this.playerId = res.playerId;
           this.latestPlayer = res.player;
-          document.getElementById('join-screen').classList.add('hidden');
-          document.getElementById('controller-deck').classList.remove('hidden');
+          const joinEl = document.getElementById('join-screen');
+          const deckEl = document.getElementById('controller-deck');
+          joinEl.classList.add('hidden');
+          joinEl.hidden = true;
+          deckEl.classList.remove('hidden');
+          deckEl.hidden = false;
           document.getElementById('tele-dot').style.background = res.player.color;
           document.getElementById('tele-name').textContent = res.player.name;
           this._renderTelemetry({
@@ -155,9 +159,14 @@ class NightfallControllerApp {
   }
 
   /* ==========================================================================
-   * FLOATING MULTITOUCH TWIN STICKS
+   * FLOATING MULTITOUCH TWIN STICKS (VISIBLE AT REST, FLOAT TO THUMB ON TOUCH)
    * ========================================================================== */
   _bindSticks() {
+    const clampOrigin = (val, size, pad = 74) => {
+      if (size <= pad * 2) return size / 2;
+      return Math.max(pad, Math.min(size - pad, val));
+    };
+
     // LEFT FLOATING STICK: Movement + Outer-Rim Auto-Sprint
     const leftZone = document.getElementById('zone-left');
     const leftBase = document.getElementById('stick-left-base');
@@ -169,16 +178,17 @@ class NightfallControllerApp {
       leftZone.setPointerCapture(e.pointerId);
       const rect = leftZone.getBoundingClientRect();
       this.leftStick.pointerId = e.pointerId;
-      this.leftStick.originX = e.clientX - rect.left;
-      this.leftStick.originY = e.clientY - rect.top;
+      this.leftStick.originX = clampOrigin(e.clientX - rect.left, rect.width);
+      this.leftStick.originY = clampOrigin(e.clientY - rect.top, rect.height);
       this.leftStick.dx = 0;
       this.leftStick.dy = 0;
       this.leftStick.sprint = false;
 
+      leftBase.classList.add('active');
+      leftBase.classList.remove('sprinting');
       leftBase.style.left = `${this.leftStick.originX}px`;
       leftBase.style.top = `${this.leftStick.originY}px`;
       leftKnob.style.transform = 'translate(0px, 0px)';
-      leftBase.classList.remove('hidden', 'sprinting');
     });
 
     leftZone.addEventListener('pointermove', (e) => {
@@ -212,8 +222,10 @@ class NightfallControllerApp {
       this.leftStick.dx = 0;
       this.leftStick.dy = 0;
       this.leftStick.sprint = false;
-      leftBase.classList.add('hidden');
-      leftBase.classList.remove('sprinting');
+      leftBase.classList.remove('active', 'sprinting');
+      leftBase.style.left = '';
+      leftBase.style.top = '';
+      leftKnob.style.transform = 'translate(0px, 0px)';
     };
     leftZone.addEventListener('pointerup', endLeft);
     leftZone.addEventListener('pointercancel', endLeft);
@@ -229,15 +241,15 @@ class NightfallControllerApp {
       rightZone.setPointerCapture(e.pointerId);
       const rect = rightZone.getBoundingClientRect();
       this.rightStick.pointerId = e.pointerId;
-      this.rightStick.originX = e.clientX - rect.left;
-      this.rightStick.originY = e.clientY - rect.top;
+      this.rightStick.originX = clampOrigin(e.clientX - rect.left, rect.width);
+      this.rightStick.originY = clampOrigin(e.clientY - rect.top, rect.height);
       this.rightStick.dx = 0;
       this.rightStick.dy = 0;
 
+      rightBase.classList.add('active');
       rightBase.style.left = `${this.rightStick.originX}px`;
       rightBase.style.top = `${this.rightStick.originY}px`;
       rightKnob.style.transform = 'translate(0px, 0px)';
-      rightBase.classList.remove('hidden');
     });
 
     rightZone.addEventListener('pointermove', (e) => {
@@ -262,7 +274,10 @@ class NightfallControllerApp {
       this.rightStick.pointerId = null;
       this.rightStick.dx = 0;
       this.rightStick.dy = 0;
-      rightBase.classList.add('hidden');
+      rightBase.classList.remove('active');
+      rightBase.style.left = '';
+      rightBase.style.top = '';
+      rightKnob.style.transform = 'translate(0px, 0px)';
     };
     rightZone.addEventListener('pointerup', endRight);
     rightZone.addEventListener('pointercancel', endRight);
@@ -321,21 +336,25 @@ class NightfallControllerApp {
     });
 
     const buildModal = document.getElementById('build-modal');
+    const setBuildModalOpen = (open) => {
+      buildModal.classList.toggle('hidden', !open);
+      buildModal.hidden = !open;
+    };
     document.getElementById('btn-build-open').addEventListener('pointerdown', (e) => {
       e.stopPropagation();
     });
     document.getElementById('btn-build-open').addEventListener('click', (e) => {
       e.stopPropagation();
       this._renderBuildCards();
-      buildModal.classList.remove('hidden');
+      setBuildModalOpen(true);
       vibrate(15);
     });
 
     document.getElementById('btn-build-close').addEventListener('click', () => {
-      buildModal.classList.add('hidden');
+      setBuildModalOpen(false);
     });
     buildModal.addEventListener('click', (e) => {
-      if (e.target === buildModal) buildModal.classList.add('hidden');
+      if (e.target === buildModal) setBuildModalOpen(false);
     });
   }
 
@@ -359,7 +378,9 @@ class NightfallControllerApp {
         this.socket?.emit('player:build', { type: recipe.id }, (res) => {
           if (res?.ok) {
             vibrate([25, 25, 45]);
-            document.getElementById('build-modal').classList.add('hidden');
+            const modal = document.getElementById('build-modal');
+            modal.classList.add('hidden');
+            modal.hidden = true;
             this._showToast(`${recipe.name} gebaut!`);
           } else {
             vibrate([45, 30, 45]);
@@ -414,6 +435,7 @@ class NightfallControllerApp {
     const downedOverlay = document.getElementById('downed-overlay');
     if (p.status === 'downed') {
       downedOverlay.classList.remove('hidden');
+      downedOverlay.hidden = false;
       const revPct = Math.round((p.reviveProgress || 0) * 100);
       document.getElementById('downed-message').textContent =
         revPct > 0
@@ -422,15 +444,18 @@ class NightfallControllerApp {
       document.getElementById('downed-progress-fill').style.width = `${revPct}%`;
     } else {
       downedOverlay.classList.add('hidden');
+      downedOverlay.hidden = true;
     }
 
     const otherDowned = (data.downedAllies || []).filter((a) => a.id !== p.id);
     const sosEl = document.getElementById('sos-alert');
     if (otherDowned.length > 0 && p.status === 'alive') {
       sosEl.classList.remove('hidden');
+      sosEl.hidden = false;
       sosEl.textContent = `SOS: ${otherDowned[0].name} ist am Boden! (${otherDowned[0].timer}s)`;
     } else {
       sosEl.classList.add('hidden');
+      sosEl.hidden = true;
     }
 
     // Refresh open build modal affordability live

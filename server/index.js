@@ -144,11 +144,17 @@ export function createNightfallServer() {
     express.static(THREE_BUILD_DIR, { maxAge: '1d', immutable: false })
   );
   app.use('/shared', express.static(SHARED_DIR, { maxAge: '1h' }));
-  app.use(express.static(PUBLIC_DIR, { maxAge: '5m' }));
-
   app.get('/controller', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.sendFile(path.join(PUBLIC_DIR, 'controller.html'));
   });
+
+  app.get('/', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+  });
+
+  app.use(express.static(PUBLIC_DIR, { maxAge: '1m' }));
 
   /* ==========================================================================
    * SOCKET.IO MULTI-IPAD & SMARTPHONE CONTROLLER PROTOCOL
